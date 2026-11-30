@@ -1,0 +1,80 @@
+name: Build Cleanbook APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Lấy mã nguồn
+        uses: actions/checkout@v4
+
+      - name: Khôi phục debug.keystore từ debug.keystore.base64
+        run: |
+          if [ ! -f debug.keystore ]; then
+            if [ -f debug.keystore.base64 ]; then
+              base64 -d debug.keystore.base64 > debug.keystore
+              echo "Đã giải mã debug.keystore thành công."
+            else
+              keytool -genkeypair -v -keystore debug.keystore \
+                -storepass android -alias androiddebugkey -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=Android Debug,O=Android,C=US"
+              echo "Đã tạo debug.keystore dự phòng."
+            fi
+          fi
+
+      - name: Cài đặt Java 21 (bắt buộc cho AGP 9.1 & Gradle 9.3)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Chấp nhận giấy phép Android SDK
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          SDKMANAGER="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          fi
+
+      - name: Cài đặt Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+
+      - name: Biên dịch file APK gọn nhẹ (arm64-v8a + R8 Shrink)
+        run: |
+          gradle :app:assembleDebug \
+            --no-daemon \
+            --stacktrace \
+            -Dorg.gradle.jvmargs="-Xmx6g -Dfile.encoding=UTF-8"
+          APK_FILE=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          if [ -z "$APK_FILE" ] || [ ! -f "$APK_FILE" ]; then
+            echo "Không tìm thấy file APK sau khi biên dịch!"
+            exit 1
+          fi
+          echo "=== DUNG LƯỢNG APK ==="
+          ls -lh "$APK_FILE"
+          echo "APK_PATH=$APK_FILE" >> "$GITHUB_ENV"
+
+      - name: Lưu file APK vào GitHub Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Cleanbook-APK-${{ github.run_number }}
+          path: ${{ env.APK_PATH }}
+          retention-days: 14
+
+      - name: Xuất file APK ra mục Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v2.1.${{ github.run_number }}
+          name: Cleanbook v2.1.${{ github.run_number }}
+          files: |
+            ${{ env.APK_PATH }}
+          fail_on_unmatched_files: true

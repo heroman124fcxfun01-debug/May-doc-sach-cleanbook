@@ -75,7 +75,9 @@ enum class ReaderPaperTheme(val storageKey: String, val label: String) {
     BOOK_BROWN("book_brown", "Nâu sách cũ"),
     WARM_CREAM("warm_cream", "Vàng ngả"),
     PURE_WHITE("pure_white", "Trắng ngà"),
-    DARK_NIGHT("dark_night", "Nền tối");
+    DARK_NIGHT("dark_night", "Nền tối"),
+    VINTAGE_FLORAL("vintage_floral", "Giấy cổ hoa văn"),
+    OPEN_BOOK("open_book", "Trang sách mở");
 
     companion object {
         fun fromKey(key: String?): ReaderPaperTheme {
@@ -256,7 +258,9 @@ data class ReaderPreferences(
     val sentencePauseMs: Int = LibraryManager.DEFAULT_SENTENCE_PAUSE_MS,
     // VieNeu-TTS v3 Nano (ONNX CPU 24 kHz)
     val vieNeuVoiceName: String = LibraryManager.DEFAULT_VIENEU_VOICE_NAME,
-    val vieNeuSteps: Int = LibraryManager.DEFAULT_VIENEU_STEPS
+    val vieNeuSteps: Int = LibraryManager.DEFAULT_VIENEU_STEPS,
+    val vieNeuCfg: Float = LibraryManager.DEFAULT_VIENEU_CFG,
+    val vieNeuClarityBoost: Boolean = LibraryManager.DEFAULT_VIENEU_CLARITY_BOOST
 ) {
     val isAnyAmbientActive: Boolean
         get() = ambientSound != AmbientSoundTrack.NONE || !selectedCustomAmbientId.isNullOrBlank()
@@ -965,7 +969,10 @@ class LibraryManager(
             vieNeuVoiceName = p.getString(KEY_VIENEU_VOICE_NAME, DEFAULT_VIENEU_VOICE_NAME)
                 ?.takeIf { it.isNotBlank() } ?: DEFAULT_VIENEU_VOICE_NAME,
             vieNeuSteps = p.getInt(KEY_VIENEU_STEPS, DEFAULT_VIENEU_STEPS)
-                .coerceIn(MIN_VIENEU_STEPS, MAX_VIENEU_STEPS)
+                .coerceIn(MIN_VIENEU_STEPS, MAX_VIENEU_STEPS),
+            vieNeuCfg = p.getFloat(KEY_VIENEU_CFG, DEFAULT_VIENEU_CFG)
+                .coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG),
+            vieNeuClarityBoost = p.getBoolean(KEY_VIENEU_CLARITY_BOOST, DEFAULT_VIENEU_CLARITY_BOOST)
         )
     }
 
@@ -1029,6 +1036,11 @@ class LibraryManager(
                 KEY_VIENEU_STEPS,
                 readerPrefs.vieNeuSteps.coerceIn(MIN_VIENEU_STEPS, MAX_VIENEU_STEPS)
             )
+            ?.putFloat(
+                KEY_VIENEU_CFG,
+                readerPrefs.vieNeuCfg.coerceIn(MIN_VIENEU_CFG, MAX_VIENEU_CFG)
+            )
+            ?.putBoolean(KEY_VIENEU_CLARITY_BOOST, readerPrefs.vieNeuClarityBoost)
             ?.apply()
     }
 
@@ -1405,13 +1417,20 @@ class LibraryManager(
         private const val KEY_SENTENCE_PAUSE_MS = "reader_sentence_pause_ms"
         private const val KEY_VIENEU_VOICE_NAME = "reader_vieneu_voice_name"
         private const val KEY_VIENEU_STEPS = "reader_vieneu_steps"
+        private const val KEY_VIENEU_CFG = "reader_vieneu_cfg"
+        private const val KEY_VIENEU_CLARITY_BOOST = "reader_vieneu_clarity_boost"
         private const val KEY_SAMPLE_BOOK_SEEDED_V1 = "library_sample_book_seeded_v1"
 
         const val DEFAULT_VIENEU_VOICE_NAME = "Minh Quân"
-        const val DEFAULT_VIENEU_STEPS = 8
+        const val DEFAULT_VIENEU_STEPS = 12
         const val MIN_VIENEU_STEPS = 6
         const val MAX_VIENEU_STEPS = 16
         val VIENEU_STEPS_OPTIONS = listOf(6, 8, 12, 16)
+
+        const val DEFAULT_VIENEU_CFG = 2.5f
+        const val MIN_VIENEU_CFG = 1.5f
+        const val MAX_VIENEU_CFG = 3.5f
+        const val DEFAULT_VIENEU_CLARITY_BOOST = true
 
         const val DEFAULT_FONT_ID = "literata"
 

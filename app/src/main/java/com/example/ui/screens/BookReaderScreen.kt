@@ -14,6 +14,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -52,16 +53,20 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Headphones
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.UnfoldMore
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -90,13 +95,21 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -108,6 +121,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import android.net.Uri
+import com.example.R
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
@@ -218,6 +232,8 @@ fun BookReaderScreen(
     onSelectVieNeuVoice: (String) -> Unit = {},
     onDeleteCustomVieNeuVoice: (String) -> Unit = {},
     onSelectVieNeuSteps: (Int) -> Unit = {},
+    onSelectVieNeuCfg: (Float) -> Unit = {},
+    onToggleVieNeuClarityBoost: (Boolean) -> Unit = {},
     onDownloadVieNeuModels: () -> Unit = {},
     onCancelVieNeuDownload: () -> Unit = {},
     onDeleteVieNeuModels: () -> Unit = {},
@@ -243,6 +259,7 @@ fun BookReaderScreen(
     var showAppearancePopover by remember { mutableStateOf(false) }
     var showAudioBar by remember { mutableStateOf(false) }
     var showAudioSettingsSheet by remember { mutableStateOf(false) }
+    var showPillVoicePickerSheet by remember { mutableStateOf(false) }
 
     // Track current visible paragraph cleanly across BOTH Vertical and Horizontal reading modes
     var currentTrackedParagraphIndex by remember(readerState.currentChapterIndex) {
@@ -276,26 +293,46 @@ fun BookReaderScreen(
     val latestSpeakingIdx by rememberUpdatedState(speakingParagraphIndex)
     val latestTrackedPara by rememberUpdatedState(currentTrackedParagraphIndex)
 
-    // Resolve paper & ink colors from selected theme (3 warm archival papers + Dark Night)
+    // Resolve paper & ink colors from selected theme (solid archival papers, Dark Night, or textured image papers)
     val isDarkReaderPaper = readerPrefs.paperTheme == ReaderPaperTheme.DARK_NIGHT
     val paperBg = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownPaper
         ReaderPaperTheme.WARM_CREAM -> ReaderCreamPaper
         ReaderPaperTheme.PURE_WHITE -> ReaderWhitePaper
         ReaderPaperTheme.DARK_NIGHT -> ReaderDarkPaper
+        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFDDC088)
+        ReaderPaperTheme.OPEN_BOOK -> Color(0xFFEBE0C9)
+    }
+    val paperBackgroundDrawableRes: Int? = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.VINTAGE_FLORAL -> R.drawable.bg_reader_vintage_floral
+        ReaderPaperTheme.OPEN_BOOK -> R.drawable.bg_reader_open_book
+        else -> null
+    }
+    val paperBackgroundScale = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.OPEN_BOOK -> ContentScale.FillBounds
+        else -> ContentScale.Crop
+    }
+    val paperReadabilityVeil = when (readerPrefs.paperTheme) {
+        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0x20FFF8EA)
+        ReaderPaperTheme.OPEN_BOOK -> Color(0x10FFFBF2)
+        else -> Color.Transparent
     }
     val inkColor = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.BOOK_BROWN -> ReaderBrownInk
         ReaderPaperTheme.WARM_CREAM -> ReaderCreamInk
         ReaderPaperTheme.PURE_WHITE -> ReaderWhiteInk
         ReaderPaperTheme.DARK_NIGHT -> ReaderDarkInk
+        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFF23160A)
+        ReaderPaperTheme.OPEN_BOOK -> Color(0xFF261A0E)
     }
-    val subtleInk = inkColor.copy(alpha = 0.60f)
+    val subtleInk = inkColor.copy(alpha = 0.62f)
     val subtleSurface = when (readerPrefs.paperTheme) {
         ReaderPaperTheme.BOOK_BROWN -> Color(0xFFDFD3BE)
         ReaderPaperTheme.WARM_CREAM -> Color(0xFFEBE0C8)
         ReaderPaperTheme.PURE_WHITE -> Color(0xFFEDE8DC)
         ReaderPaperTheme.DARK_NIGHT -> Color(0xFF1F1F23)
+        ReaderPaperTheme.VINTAGE_FLORAL -> Color(0xFFD5B57B)
+        ReaderPaperTheme.OPEN_BOOK -> Color(0xFFE0D2B8)
     }
     val keycapBg = if (isDarkReaderPaper) Color(0xFF1F1F23) else Color(0xFFFAF7F0)
     val keycapBorder = if (isDarkReaderPaper) NeoInkDark else NeoInkLight
@@ -345,14 +382,11 @@ fun BookReaderScreen(
         }
     }
 
-    // Live ambient sound preview & device offline voice scan whenever Audio Settings sheet opens
-    var hasOpenedAudioSettings by remember { mutableStateOf(false) }
+    // Quét danh sách giọng offline trên máy khi mở Cài đặt nghe sách.
+    // KHÔNG tự phát âm thanh nền một mình — âm thanh nền chỉ phát cùng lúc khi giọng đọc sách đang phát!
     LaunchedEffect(showAudioSettingsSheet) {
         if (showAudioSettingsSheet) {
-            hasOpenedAudioSettings = true
             BookAudioPlaybackService.refreshDeviceVoices(context)
-            BookAudioPlaybackService.setAmbientPreview(context, true)
-        } else if (hasOpenedAudioSettings) {
             BookAudioPlaybackService.setAmbientPreview(context, false)
         }
     }
@@ -439,6 +473,7 @@ fun BookReaderScreen(
 
     BackHandler {
         when {
+            showPillVoicePickerSheet -> showPillVoicePickerSheet = false
             showAudioSettingsSheet -> {
                 showAudioSettingsSheet = false
                 onHideCharacterPicker()
@@ -455,6 +490,23 @@ fun BookReaderScreen(
             .background(paperBg),
         contentAlignment = Alignment.TopCenter
     ) {
+        // Optional full-bleed textured paper background (Giấy cổ hoa văn / Trang sách mở)
+        if (paperBackgroundDrawableRes != null) {
+            Image(
+                painter = painterResource(id = paperBackgroundDrawableRes),
+                contentDescription = null,
+                contentScale = paperBackgroundScale,
+                modifier = Modifier.fillMaxSize()
+            )
+            if (paperReadabilityVeil != Color.Transparent) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(paperReadabilityVeil)
+                )
+            }
+        }
+
         // 1. Reading Content Area (Full-bleed archival page; center tap toggles top 3D keycap bar)
         Column(
             modifier = Modifier
@@ -498,15 +550,118 @@ fun BookReaderScreen(
                     val fontSize = readerPrefs.fontSizeSp
                     val lineHeightSp = (fontSize * readerPrefs.lineHeightMultiplier).sp
                     val letterSpacingSp = readerPrefs.letterSpacingSp.sp
-                    val pageMarginDp = readerPrefs.pageMarginDp.dp
+                    val pageMarginDp = if (readerPrefs.paperTheme == ReaderPaperTheme.OPEN_BOOK) {
+                        readerPrefs.pageMarginDp.coerceAtLeast(24f).dp
+                    } else {
+                        readerPrefs.pageMarginDp.dp
+                    }
                     val paragraphGapDp = (fontSize * 0.55f).coerceIn(8f, 22f).dp
+                    val densityLocal = LocalDensity.current
+                    val swipeThresholdPx = with(densityLocal) { 64.dp.toPx() }
+                    val edgeOverscrollThresholdPx = with(densityLocal) { 78.dp.toPx() }
+                    val latestIsPlayingForSwipe by rememberUpdatedState(isPlayingAudio)
+                    val latestOnSelectChapterSwipe by rememberUpdatedState(onSelectChapter)
+                    var lastSwipedChapterNonce by remember { mutableStateOf(-1L) }
+
+                    fun triggerSwipeChapterTurn(delta: Int) {
+                        if (readerState.isLoadingChapter) return
+                        val nonce = readerState.chapterLoadNonce
+                        if (lastSwipedChapterNonce == nonce) return
+                        val target = readerState.currentChapterIndex + delta
+                        if (target in 0 until readerState.toc.size) {
+                            lastSwipedChapterNonce = nonce
+                            latestOnSelectChapterSwipe(target, 0, latestIsPlayingForSwipe)
+                        }
+                    }
 
                     if (readerPrefs.scrollDirection == ReaderScrollDirection.VERTICAL) {
                         // --- VERTICAL SCROLL READING MODE ---
+                        val verticalEdgeNestedScroll = remember(
+                            readerState.chapterLoadNonce,
+                            readerState.currentChapterIndex,
+                            readerState.toc.size,
+                            edgeOverscrollThresholdPx
+                        ) {
+                            object : NestedScrollConnection {
+                                private var pullAccumY = 0f
+
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource
+                                ): Offset {
+                                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                                    if (abs(consumed.y) > 0.5f) {
+                                        pullAccumY = 0f
+                                        return Offset.Zero
+                                    }
+                                    if (available.y < 0f && !listState.canScrollForward &&
+                                        readerState.currentChapterIndex + 1 < readerState.toc.size
+                                    ) {
+                                        pullAccumY += available.y
+                                        if (pullAccumY <= -edgeOverscrollThresholdPx) {
+                                            pullAccumY = 0f
+                                            triggerSwipeChapterTurn(+1)
+                                        }
+                                    } else if (available.y > 0f && !listState.canScrollBackward &&
+                                        readerState.currentChapterIndex > 0
+                                    ) {
+                                        pullAccumY += available.y
+                                        if (pullAccumY >= edgeOverscrollThresholdPx) {
+                                            pullAccumY = 0f
+                                            triggerSwipeChapterTurn(-1)
+                                        }
+                                    }
+                                    return Offset.Zero
+                                }
+
+                                override suspend fun onPreFling(available: Velocity): Velocity {
+                                    pullAccumY = 0f
+                                    return Velocity.Zero
+                                }
+                            }
+                        }
+
                         LazyColumn(
                             state = listState,
                             modifier = Modifier
                                 .fillMaxSize()
+                                .nestedScroll(verticalEdgeNestedScroll)
+                                .pointerInput(
+                                    readerState.chapterLoadNonce,
+                                    readerState.currentChapterIndex,
+                                    readerState.toc.size,
+                                    swipeThresholdPx
+                                ) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(
+                                            requireUnconsumed = false,
+                                            pass = PointerEventPass.Final
+                                        )
+                                        val startPos = down.position
+                                        var triggered = false
+                                        while (true) {
+                                            val event = awaitPointerEvent(PointerEventPass.Final)
+                                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                            val dx = change.position.x - startPos.x
+                                            val dy = change.position.y - startPos.y
+                                            if (!triggered) {
+                                                // Cho phép lướt ngang trực tiếp (đặc biệt trên mục Bìa hoặc chương ngắn) để sang trang/chương
+                                                if (abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.35f) {
+                                                    triggered = true
+                                                    if (dx < 0f) triggerSwipeChapterTurn(+1) else triggerSwipeChapterTurn(-1)
+                                                } else if (!listState.canScrollForward && !listState.canScrollBackward &&
+                                                    abs(dy) >= swipeThresholdPx && abs(dy) > abs(dx) * 1.25f
+                                                ) {
+                                                    // Trang bìa / chương ngắn không đủ dài để cuộn: lướt dọc lên/xuống cũng qua trang ngay
+                                                    triggered = true
+                                                    if (dy < 0f) triggerSwipeChapterTurn(+1) else triggerSwipeChapterTurn(-1)
+                                                }
+                                            }
+                                            if (!change.pressed) break
+                                        }
+                                    }
+                                }
                                 .testTag("reader_paragraphs_list"),
                             contentPadding = PaddingValues(
                                 start = pageMarginDp,
@@ -651,13 +806,131 @@ fun BookReaderScreen(
                         }
 
                         val pageEffect = readerPrefs.horizontalPageEffect
+                        val horizontalEdgeNestedScroll = remember(
+                            readerState.chapterLoadNonce,
+                            readerState.currentChapterIndex,
+                            readerState.toc.size,
+                            pages.size,
+                            edgeOverscrollThresholdPx
+                        ) {
+                            object : NestedScrollConnection {
+                                private var pullAccumX = 0f
+
+                                override fun onPostScroll(
+                                    consumed: Offset,
+                                    available: Offset,
+                                    source: NestedScrollSource
+                                ): Offset {
+                                    if (source != NestedScrollSource.UserInput) return Offset.Zero
+                                    if (abs(consumed.x) > 0.5f) {
+                                        pullAccumX = 0f
+                                        return Offset.Zero
+                                    }
+                                    val onLast = pagerState.currentPage >= pages.lastIndex
+                                    val onFirst = pagerState.currentPage == 0
+                                    if (available.x < 0f && onLast &&
+                                        readerState.currentChapterIndex + 1 < readerState.toc.size
+                                    ) {
+                                        pullAccumX += available.x
+                                        if (pullAccumX <= -edgeOverscrollThresholdPx) {
+                                            pullAccumX = 0f
+                                            triggerSwipeChapterTurn(+1)
+                                        }
+                                    } else if (available.x > 0f && onFirst &&
+                                        readerState.currentChapterIndex > 0
+                                    ) {
+                                        pullAccumX += available.x
+                                        if (pullAccumX >= edgeOverscrollThresholdPx) {
+                                            pullAccumX = 0f
+                                            triggerSwipeChapterTurn(-1)
+                                        }
+                                    }
+                                    return Offset.Zero
+                                }
+
+                                override suspend fun onPreFling(available: Velocity): Velocity {
+                                    pullAccumX = 0f
+                                    return Velocity.Zero
+                                }
+                            }
+                        }
+
                         Column(modifier = Modifier.fillMaxSize()) {
                             HorizontalPager(
                                 state = pagerState,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
-                                    .pointerInput(pageEffect, pages.size) {
+                                    .nestedScroll(horizontalEdgeNestedScroll)
+                                    .pointerInput(
+                                        readerState.chapterLoadNonce,
+                                        readerState.currentChapterIndex,
+                                        readerState.toc.size,
+                                        pages.size,
+                                        pageEffect,
+                                        swipeThresholdPx
+                                    ) {
+                                        awaitEachGesture {
+                                            val down = awaitFirstDown(
+                                                requireUnconsumed = false,
+                                                pass = PointerEventPass.Final
+                                            )
+                                            val startPos = down.position
+                                            val startPage = pagerState.currentPage
+                                            var triggered = false
+                                            while (true) {
+                                                val event = awaitPointerEvent(PointerEventPass.Final)
+                                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                                val dx = change.position.x - startPos.x
+                                                val dy = change.position.y - startPos.y
+                                                if (!triggered) {
+                                                    val isSinglePageOrCover = pages.size <= 1 || readerState.currentChapterIndex == 0
+                                                    // 1. Lướt ngang trên trang Bìa / trang đơn (hoặc rìa đầu/cuối chương) -> qua chương ngay
+                                                    if (abs(dx) >= swipeThresholdPx && abs(dx) > abs(dy) * 1.25f) {
+                                                        if (dx < 0f && startPage >= pages.lastIndex && pagerState.currentPage >= pages.lastIndex) {
+                                                            triggered = true
+                                                            triggerSwipeChapterTurn(+1)
+                                                        } else if (dx > 0f && startPage == 0 && pagerState.currentPage == 0) {
+                                                            triggered = true
+                                                            triggerSwipeChapterTurn(-1)
+                                                        }
+                                                    } else if (abs(dy) >= swipeThresholdPx && abs(dy) > abs(dx) * 1.25f &&
+                                                        (isSinglePageOrCover || startPage == 0 || startPage >= pages.lastIndex)
+                                                    ) {
+                                                        // 2. Lướt dọc lên/xuống trên trang Bìa hoặc trang đầu/cuối -> chuyển trang/chương mượt mà
+                                                        triggered = true
+                                                        if (dy < 0f) {
+                                                            if (pagerState.currentPage < pages.lastIndex) {
+                                                                coroutineScope.launch {
+                                                                    if (pageEffect == HorizontalPageEffect.NONE) {
+                                                                        pagerState.scrollToPage(pagerState.currentPage + 1)
+                                                                    } else {
+                                                                        pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                triggerSwipeChapterTurn(+1)
+                                                            }
+                                                        } else {
+                                                            if (pagerState.currentPage > 0) {
+                                                                coroutineScope.launch {
+                                                                    if (pageEffect == HorizontalPageEffect.NONE) {
+                                                                        pagerState.scrollToPage(pagerState.currentPage - 1)
+                                                                    } else {
+                                                                        pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                                                                    }
+                                                                }
+                                                            } else {
+                                                                triggerSwipeChapterTurn(-1)
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                if (!change.pressed) break
+                                            }
+                                        }
+                                    }
+                                    .pointerInput(pageEffect, pages.size, readerState.currentChapterIndex, readerState.toc.size) {
                                         detectTapGestures { offset ->
                                             if (showAppearancePopover || showAudioBar) {
                                                 showAppearancePopover = false
@@ -666,7 +939,7 @@ fun BookReaderScreen(
                                             }
                                             val widthPx = size.width.toFloat().coerceAtLeast(1f)
                                             val tapFraction = offset.x / widthPx
-                                            // Hỗ trợ chạm mép trái/phải để chuyển trang khi dùng "Chạm lướt mờ" hoặc "Không hiệu ứng"
+                                            // Hỗ trợ chạm mép trái/phải để chuyển trang (kể cả chuyển chương ở trang đầu/cuối)
                                             if (pageEffect != HorizontalPageEffect.BOOK_FLIP) {
                                                 when {
                                                     tapFraction < 0.28f && pagerState.currentPage > 0 -> {
@@ -678,6 +951,9 @@ fun BookReaderScreen(
                                                             }
                                                         }
                                                     }
+                                                    tapFraction < 0.28f && pagerState.currentPage == 0 && readerState.currentChapterIndex > 0 -> {
+                                                        triggerSwipeChapterTurn(-1)
+                                                    }
                                                     tapFraction > 0.72f && pagerState.currentPage < pages.lastIndex -> {
                                                         coroutineScope.launch {
                                                             if (pageEffect == HorizontalPageEffect.NONE) {
@@ -686,6 +962,10 @@ fun BookReaderScreen(
                                                                 pagerState.animateScrollToPage(pagerState.currentPage + 1)
                                                             }
                                                         }
+                                                    }
+                                                    tapFraction > 0.72f && pagerState.currentPage >= pages.lastIndex &&
+                                                        readerState.currentChapterIndex + 1 < readerState.toc.size -> {
+                                                        triggerSwipeChapterTurn(+1)
                                                     }
                                                     else -> {
                                                         showTopChrome = !showTopChrome
@@ -1062,7 +1342,7 @@ fun BookReaderScreen(
                     }
                 },
                 onCycleSpeed = onCycleSpeechRate,
-                onCycleVoice = onCycleVoiceProfile,
+                onOpenVoicePicker = { showPillVoicePickerSheet = true },
                 onSelectSleepTimerMinutes = { mins ->
                     BookAudioPlaybackService.setSleepTimer(context, mins)
                 },
@@ -1255,6 +1535,8 @@ fun BookReaderScreen(
                     onSelectVieNeuVoice = onSelectVieNeuVoice,
                     onDeleteCustomVieNeuVoice = onDeleteCustomVieNeuVoice,
                     onSelectVieNeuSteps = onSelectVieNeuSteps,
+                    onSelectVieNeuCfg = onSelectVieNeuCfg,
+                    onToggleVieNeuClarityBoost = onToggleVieNeuClarityBoost,
                     onDownloadVieNeuModels = onDownloadVieNeuModels,
                     onCancelVieNeuDownload = onCancelVieNeuDownload,
                     onDeleteVieNeuModels = onDeleteVieNeuModels,
@@ -1287,6 +1569,32 @@ fun BookReaderScreen(
                     }
                 )
             }
+        }
+    }
+
+    // 7. Cửa sổ chọn giọng đọc nhanh khi nhấn vào tên giọng trên thanh viên thuốc nghe sách
+    if (showPillVoicePickerSheet) {
+        val voicePickerSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showPillVoicePickerSheet = false },
+            sheetState = voicePickerSheetState,
+            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentColor = MaterialTheme.colorScheme.onSurface
+        ) {
+            ReaderPillVoicePickerSheetContent(
+                readerPrefs = readerPrefs,
+                vieNeuVoices = vieNeuVoices,
+                onSelectVieNeuVoice = { name ->
+                    onSelectVieNeuVoice(name)
+                    showPillVoicePickerSheet = false
+                },
+                onSelectNarratorVoice = { profile ->
+                    onSelectNarratorVoice(profile)
+                    showPillVoicePickerSheet = false
+                },
+                onClose = { showPillVoicePickerSheet = false }
+            )
         }
     }
 }
@@ -1561,7 +1869,7 @@ private fun IosFloatingAudioPill(
     onTogglePlayPause: () -> Unit,
     onNextParagraph: () -> Unit,
     onCycleSpeed: () -> Unit,
-    onCycleVoice: () -> Unit,
+    onOpenVoicePicker: () -> Unit,
     onSelectSleepTimerMinutes: (Int) -> Unit,
     onStopAndClose: () -> Unit
 ) {
@@ -1695,9 +2003,9 @@ private fun IosFloatingAudioPill(
                 )
             }
 
-            // 3D Voice Pill
+            // 3D Voice Pill (mở cửa sổ chọn giọng đọc thay vì tự chuyển giọng)
             NeoBrutalistPressBox(
-                onClick = onCycleVoice,
+                onClick = onOpenVoicePicker,
                 isPill = true,
                 shadowOffset = 2.dp,
                 pressDepth = 2.dp,
@@ -1707,20 +2015,32 @@ private fun IosFloatingAudioPill(
                 shadowColor = shadowColor,
                 modifier = Modifier
                     .height(31.dp)
-                    .widthIn(max = 88.dp)
+                    .widthIn(max = 104.dp)
                     .testTag("audio_voice_button")
             ) {
-                Text(
-                    text = voiceLabel,
-                    fontSize = 11.5.sp,
-                    lineHeight = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = inkColor,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 9.dp)
-                )
+                Row(
+                    modifier = Modifier.padding(start = 9.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = voiceLabel,
+                        fontSize = 11.5.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = inkColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.UnfoldMore,
+                        contentDescription = "Chọn giọng đọc",
+                        tint = inkColor.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                }
             }
 
             // 3D Sleep Timer Keycap/Pill
@@ -1819,6 +2139,206 @@ private fun IosFloatingAudioPill(
                 )
             }
         }
+    }
+}
+
+/**
+ * Cửa sổ chọn giọng đọc trực quan khi bấm vào tên giọng trên thanh điều khiển viên thuốc.
+ * Hiển thị danh sách giọng VieNeu v3 Nano (gồm cả giọng tự tạo + preset) hoặc giọng Hệ thống.
+ */
+@Composable
+private fun ReaderPillVoicePickerSheetContent(
+    readerPrefs: ReaderPreferences,
+    vieNeuVoices: List<VieNeuVoiceMeta>,
+    onSelectVieNeuVoice: (String) -> Unit,
+    onSelectNarratorVoice: (ReaderVoiceProfile) -> Unit,
+    onClose: () -> Unit
+) {
+    val isNano = readerPrefs.ttsEngineType == TtsEngineType.VIENEU_NANO
+    val cardBg = neoSecondaryPaperColor()
+    val itemBg = neoPaperSurfaceColor()
+    val borderCol = neoInkBorderColor()
+    val primaryInk = MaterialTheme.colorScheme.onSurface
+    val secondaryInk = MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 4.dp)
+            .testTag("reader_pill_voice_picker_sheet"),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = if (isNano) Icons.Rounded.AutoAwesome else Icons.Rounded.RecordVoiceOver,
+                    contentDescription = null,
+                    tint = IosBlue,
+                    modifier = Modifier.size(20.dp)
+                )
+                Column {
+                    Text(
+                        text = "Chọn giọng đọc sách",
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = primaryInk
+                    )
+                    Text(
+                        text = if (isNano) "VieNeu-TTS v3 Nano (AI 24 kHz)" else "Giọng Hệ thống Offline",
+                        fontSize = 11.sp,
+                        color = secondaryInk
+                    )
+                }
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.testTag("reader_pill_voice_picker_close")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Đóng cửa sổ chọn giọng",
+                    tint = primaryInk
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            if (isNano) {
+                val sortedVoices = remember(vieNeuVoices) {
+                    vieNeuVoices.sortedWith(compareByDescending<VieNeuVoiceMeta> { it.isCustom })
+                }
+                sortedVoices.forEach { voice ->
+                    val selected = voice.name == readerPrefs.vieNeuVoiceName
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) IosBlue.copy(alpha = 0.14f) else itemBg)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) IosBlue else borderCol.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectVieNeuVoice(voice.name) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pill_voice_option_${voice.name}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = voice.name,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) IosBlue else primaryInk,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (voice.isCustom) {
+                                    Text(
+                                        text = "Tự tạo",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = Color.White,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(IosGreen)
+                                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = voice.description.ifBlank { "Giọng tiếng Việt tự nhiên" },
+                                fontSize = 11.sp,
+                                color = secondaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Đang chọn",
+                                tint = IosBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                ReaderVoiceProfile.entries.forEach { profile ->
+                    val selected = profile == readerPrefs.voiceProfile
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (selected) IosBlue.copy(alpha = 0.14f) else itemBg)
+                            .border(
+                                width = if (selected) 1.5.dp else 1.dp,
+                                color = if (selected) IosBlue else borderCol.copy(alpha = 0.5f),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            .clickable { onSelectNarratorVoice(profile) }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("pill_voice_option_${profile.storageKey}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = profile.displayName,
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (selected) IosBlue else primaryInk,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (profile.isMale) "Giọng Nam • TTS Offline" else "Giọng Nữ • TTS Offline",
+                                fontSize = 11.sp,
+                                color = secondaryInk,
+                                maxLines = 1
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Đang chọn",
+                                tint = IosBlue,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
     }
 }
 
@@ -1942,7 +2462,8 @@ private fun IosReaderAppearancePopover(
                         onDismissRequest = { fontMenuExpanded = false },
                         containerColor = cardBg,
                         borderColor = inkBorder,
-                        shadowColor = hardShadow
+                        shadowColor = hardShadow,
+                        modifier = Modifier.heightIn(max = 320.dp)
                     ) {
                         allFontOptions.forEach { fontOpt ->
                             val selected = prefs.fontId == fontOpt.id
@@ -1952,17 +2473,33 @@ private fun IosReaderAppearancePopover(
                             DropdownMenuItem(
                                 text = {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
-                                        Text(
-                                            text = fontOpt.displayName,
-                                            fontSize = 12.sp,
-                                            fontFamily = itemFamily,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
-                                            color = if (selected) IosBlue else primaryInk
-                                        )
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                                        ) {
+                                            Text(
+                                                text = fontOpt.displayName,
+                                                fontSize = 12.5.sp,
+                                                fontFamily = itemFamily,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) IosBlue else primaryInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = fontOpt.subtitle,
+                                                fontSize = 9.5.sp,
+                                                color = secondaryInk,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                         if (selected) {
+                                            Spacer(modifier = Modifier.width(6.dp))
                                             Icon(
                                                 imageVector = Icons.Rounded.Check,
                                                 contentDescription = null,
@@ -2244,6 +2781,32 @@ private fun IosReaderAppearancePopover(
                         modifier = Modifier.weight(1f)
                     )
                 }
+
+                // 2 textured paper image templates (Giấy cổ hoa văn & Trang sách mở)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PaperImageSwatchCard(
+                        drawableRes = R.drawable.bg_reader_vintage_floral,
+                        label = "Giấy cổ",
+                        selected = prefs.paperTheme == ReaderPaperTheme.VINTAGE_FLORAL,
+                        contentDescription = "Nền giấy cổ hoa văn",
+                        tag = "paper_theme_vintage_floral",
+                        onClick = { onSelectTheme(ReaderPaperTheme.VINTAGE_FLORAL) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    PaperImageSwatchCard(
+                        drawableRes = R.drawable.bg_reader_open_book,
+                        label = "Sách mở",
+                        selected = prefs.paperTheme == ReaderPaperTheme.OPEN_BOOK,
+                        contentDescription = "Nền trang sách mở",
+                        tag = "paper_theme_open_book",
+                        onClick = { onSelectTheme(ReaderPaperTheme.OPEN_BOOK) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
         }
     }
@@ -2394,6 +2957,83 @@ private fun PaperSwatchSquareCard(
                     maxLines = 1,
                     softWrap = false
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PaperImageSwatchCard(
+    drawableRes: Int,
+    label: String,
+    selected: Boolean,
+    contentDescription: String,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    NeoBrutalistPressBox(
+        onClick = onClick,
+        cornerRadius = 9.dp,
+        shadowOffset = 2.dp,
+        pressDepth = 2.dp,
+        borderWidth = if (selected) 2.dp else 1.5.dp,
+        containerColor = Color(0xFFE5D2AE),
+        borderColor = neoInkBorderColor(),
+        shadowColor = neoHardShadowColor(),
+        modifier = modifier
+            .height(48.dp)
+            .testTag(tag)
+    ) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(id = drawableRes),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Soft bottom-center label pill so the paper texture stays clearly visible
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color(0xD8FAF3E3))
+                    .border(1.dp, Color(0xFF3A2816), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .background(IosGreen)
+                                .border(1.dp, NeoInkLight, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(9.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = label,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color(0xFF23160A),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

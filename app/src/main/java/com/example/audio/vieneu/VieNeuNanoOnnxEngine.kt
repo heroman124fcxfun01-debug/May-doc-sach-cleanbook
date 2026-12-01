@@ -144,10 +144,13 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         sway: Float = DEFAULT_SWAY,
         speed: Float = 1.0f,
         seed: Long = 42L,
+        clarityBoost: Boolean = true,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val cfgObj = config ?: error("VieNeuNanoOnnxEngine chưa được khởi tạo.")
-        val normalized = VieNeuTextNormalizer.normalize(rawChunkText, appContext)
+        val normalized = VieNeuTextNormalizer.puncNorm(
+            VieNeuTextNormalizer.normalize(rawChunkText, appContext)
+        )
         if (normalized.isBlank()) return ShortArray(0)
 
         val phonemes = VieNeuPhonemizer.phonemize(normalized, cfgObj.emotionTags)
@@ -161,6 +164,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             sway = sway,
             speed = speed,
             seed = seed,
+            clarityBoost = clarityBoost,
             isCancelled = isCancelled
         )
     }
@@ -173,6 +177,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         sway: Float = DEFAULT_SWAY,
         speed: Float = 1.0f,
         seed: Long = 42L,
+        clarityBoost: Boolean = true,
         isCancelled: () -> Boolean = { false }
     ): ShortArray {
         val env = ortEnv ?: error("ORT environment chưa sẵn sàng.")
@@ -313,7 +318,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
         }
 
-        return postProcessToPcm16(wav, cfgObj.sampleRate)
+        return postProcessToPcm16(wav, cfgObj.sampleRate, clarityBoost = clarityBoost)
     }
 
     @Synchronized
@@ -411,53 +416,16 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
     }
 
     /**
-     * Clips waveform to [-1, 1], trims leading/trailing silence with 20ms pad,
-     * applies 10ms fade-in/out (matching `_trim_and_fade` in `v3nano.py`), and converts to PCM16.
+     * Exact port of `trim_and_fade` from `core_utils.py` + optional gentle Voice Clarity EQ:
+     * 1. Sanitize & optionally apply 2-band biquad EQ (-1.5 dB anti-mud @ 260 Hz, +2.2 dB airy presence @ 3.4 kHz).
+     * 2. 10 ms `mean(|x|)` envelope -> threshold `-45 dB` (`0.0056234`), `keep = 40 ms` each edge.
+     * 3. 15 ms cosine fade-in & fade-out (`0.5 - 0.5 * cos(pi * i / (n - 1))`) and clamp to PCM16.
      */
-    private fun postProcessToPcm16(wav: FloatArray, sr: Int): ShortArray {
-        if (wav.isEmpty()) return ShortArray(0)
-
-        for (i in wav.indices) {
-            val v = wav[i]
-            wav[i] = when {
-                v.isNaN() -> 0f
-                v > 1f -> 1f
-                v < -1f -> -1f
-                else -> v
-            }
-        }
-
-        val thr = 0.004f
-        var first = -1
-        var last = -1
-        for (i in wav.indices) {
-            if (abs(wav[i]) > thr) {
-                if (first == -1) first = i
-                last = i
-            }
-        }
-
-        val pad = (sr * 25) / 1000
-        val start = if (first >= 0) max(0, first - pad) else 0
-        val end = if (last >= 0) min(wav.size, last + 1 + pad) else wav.size
-        val len = (end - start).coerceAtLeast(0)
-        if (len == 0) return ShortArray(0)
-
-        val fade = min((sr * 8) / 1000, len / 2)
-        val pcm = ShortArray(len)
-        for (i in 0 until len) {
-            var sample = wav[start + i]
-            if (fade > 0) {
-                if (i < fade) {
-                    sample *= (i.toFloat() / fade.toFloat())
-                } else if (i >= len - fade) {
-                    sample *= ((len - 1 - i).toFloat() / fade.toFloat())
-                }
-            }
-            pcm[i] = (sample * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
-        }
-        return pcm
-    }
+    private fun postProcessToPcm16(
+        wav: FloatArray,
+        sr: Int,
+        clarityBoost: Boolean = true
+    ): ShortArray = postProcessWaveformToPcm16(wav, sr, clarityBoost)
 
     // -------------------------------------------------------------------------
     // Asset Config & Constants Loaders
@@ -465,9 +433,10 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
 
     companion object {
         const val DEFAULT_SAMPLE_RATE = 24_000
-        const val DEFAULT_MOBILE_STEPS = 8
-        const val DEFAULT_CFG = 3.0f
-        const val DEFAULT_SWAY = -1.0f
+        const val DEFAULT_MOBILE_STEPS = 12
+        const val DEFAULT_CFG = 2.5f
+        const val DEFAULT_SWAY = -0.3f
+        private const val TRIM_THRESHOLD_LIN = 0.0056234133f // 10^(-45 / 20)
         private const val LATENT_CHANNELS = 144
         private const val MIN_FRAMES = 2
         private const val MAX_CHUNK_SECONDS = 15.0f
@@ -478,6 +447,148 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         private val SPK_SHAPE = longArrayOf(1L, SPEAKER_EMB_DIM.toLong())
         private val STYLE_SHAPE = longArrayOf(1L, STYLE_LEN.toLong(), STYLE_DIM.toLong())
         private val T_SHAPE = longArrayOf(1L)
+
+        internal fun postProcessWaveformToPcm16(
+            wav: FloatArray,
+            sr: Int,
+            clarityBoost: Boolean = true
+        ): ShortArray {
+            if (wav.isEmpty()) return ShortArray(0)
+
+            for (i in wav.indices) {
+                val v = wav[i]
+                wav[i] = when {
+                    v.isNaN() || v.isInfinite() -> 0f
+                    v > 1f -> 1f
+                    v < -1f -> -1f
+                    else -> v
+                }
+            }
+
+            if (clarityBoost && sr >= 16_000) {
+                applyVoiceClarityEqInPlace(wav, sr)
+            }
+
+            // 10 ms mean(|x|) envelope (matches core_utils.py trim_and_fade)
+            val win = max(1, sr / 100)
+            val nBlocks = wav.size / win
+            var start = 0
+            var end = wav.size
+            if (nBlocks > 0) {
+                var firstActive = -1
+                var lastActive = -1
+                for (b in 0 until nBlocks) {
+                    val base = b * win
+                    var sumAbs = 0f
+                    for (k in 0 until win) {
+                        sumAbs += abs(wav[base + k])
+                    }
+                    if (sumAbs / win.toFloat() > TRIM_THRESHOLD_LIN) {
+                        if (firstActive == -1) firstActive = b
+                        lastActive = b
+                    }
+                }
+                if (firstActive >= 0) {
+                    val keep = (sr * 0.04f).roundToInt() // 40 ms natural breath tail
+                    start = max(0, firstActive * win - keep)
+                    end = min(wav.size, (lastActive + 1) * win + keep)
+                }
+            }
+
+            val len = (end - start).coerceAtLeast(0)
+            if (len == 0) return ShortArray(0)
+
+            // 15 ms cosine fade-in / fade-out (matches core_utils.py)
+            val fade = min((sr * 0.015f).roundToInt(), len / 2)
+            val pcm = ShortArray(len)
+            for (i in 0 until len) {
+                var sample = wav[start + i]
+                if (fade > 1) {
+                    if (i < fade) {
+                        val t = i.toDouble() / (fade - 1).toDouble()
+                        sample *= (0.5 - 0.5 * cos(PI * t)).toFloat()
+                    } else if (i >= len - fade) {
+                        val rem = (len - 1 - i).toDouble() / (fade - 1).toDouble()
+                        sample *= (0.5 - 0.5 * cos(PI * rem)).toFloat()
+                    }
+                }
+                val clamped = sample.coerceIn(-0.99f, 0.99f)
+                pcm[i] = (clamped * 32767f).roundToInt().coerceIn(-32768, 32767).toShort()
+            }
+            return pcm
+        }
+
+        /**
+         * Gentle 2-band biquad EQ designed for 24 kHz audiobook speech:
+         * - Band 1: Peaking -1.5 dB @ 260 Hz (Q = 1.1) to remove boxy/muffled low-mid resonance.
+         * - Band 2: High-shelf +2.2 dB @ 3400 Hz (S = 0.75) for clear, airy consonant articulation.
+         * Followed by smooth peak protection if gain nudges peaks near 0 dBFS.
+         */
+        internal fun applyVoiceClarityEqInPlace(wav: FloatArray, sr: Int) {
+            if (wav.size < 8) return
+            // Band 1: Peaking EQ (-1.5 dB @ 260 Hz, Q = 1.1)
+            run {
+                val f0 = 260.0
+                val q = 1.1
+                val a = Math.pow(10.0, -1.5 / 40.0)
+                val w0 = 2.0 * PI * f0 / sr.toDouble()
+                val cosW0 = cos(w0)
+                val alpha = sin(w0) / (2.0 * q)
+                val b0 = 1.0 + alpha * a
+                val b1 = -2.0 * cosW0
+                val b2 = 1.0 - alpha * a
+                val a0 = 1.0 + alpha / a
+                val a1 = -2.0 * cosW0
+                val a2 = 1.0 - alpha / a
+                applyBiquadInPlace(wav, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
+            // Band 2: High-shelf (+2.2 dB @ 3400 Hz, Q = 0.707)
+            run {
+                val f0 = 3400.0
+                val a = Math.pow(10.0, 2.2 / 40.0)
+                val w0 = 2.0 * PI * f0 / sr.toDouble()
+                val cosW0 = cos(w0)
+                val sinW0 = sin(w0)
+                val alpha = sinW0 / 2.0 * sqrt(2.0) // Butterworth shelf slope
+                val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+                val b0 = a * ((a + 1.0) + (a - 1.0) * cosW0 + twoSqrtAAlpha)
+                val b1 = -2.0 * a * ((a - 1.0) + (a + 1.0) * cosW0)
+                val b2 = a * ((a + 1.0) + (a - 1.0) * cosW0 - twoSqrtAAlpha)
+                val a0 = (a + 1.0) - (a - 1.0) * cosW0 + twoSqrtAAlpha
+                val a1 = 2.0 * ((a - 1.0) - (a + 1.0) * cosW0)
+                val a2 = (a + 1.0) - (a - 1.0) * cosW0 - twoSqrtAAlpha
+                applyBiquadInPlace(wav, b0 / a0, b1 / a0, b2 / a0, a1 / a0, a2 / a0)
+            }
+            // Smooth peak ceiling at 0.96 so +2.2 dB shelf never clips loud transients
+            var peak = 0f
+            for (v in wav) {
+                val a = abs(v)
+                if (a > peak) peak = a
+            }
+            if (peak > 0.96f) {
+                val scale = 0.96f / peak
+                for (i in wav.indices) wav[i] *= scale
+            }
+        }
+
+        private fun applyBiquadInPlace(
+            wav: FloatArray,
+            b0: Double,
+            b1: Double,
+            b2: Double,
+            a1: Double,
+            a2: Double
+        ) {
+            var z1 = 0.0
+            var z2 = 0.0
+            for (i in wav.indices) {
+                val x = wav[i].toDouble()
+                val y = b0 * x + z1
+                z1 = b1 * x - a1 * y + z2
+                z2 = b2 * x - a2 * y
+                wav[i] = y.toFloat()
+            }
+        }
 
         fun loadConfigFromAssets(context: Context): Config {
             val jsonText = context.applicationContext.assets

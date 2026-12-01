@@ -107,6 +107,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     fun playChapterQueue(
         items: List<ChapterParagraphItem>,
         steps: Int,
+        cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+        clarityBoost: Boolean = true,
         sentencePauseMs: Int,
         interParagraphPauseMs: Int,
         onSynthesizingChanged: (Boolean) -> Unit,
@@ -179,10 +181,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                             rawChunkText = subChunk,
                                             voice = voiceData,
                                             steps = steps,
-                                            cfg = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+                                            cfg = cfg,
                                             sway = sway,
                                             speed = item.speed,
                                             seed = seed,
+                                            clarityBoost = clarityBoost,
                                             isCancelled = { !isActive || cancelFlag.get() }
                                         )
                                         if (!isActive || cancelFlag.get()) return@launch
@@ -300,6 +303,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         sentenceIndexOffset: Int,
         voiceName: String,
         steps: Int,
+        cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+        clarityBoost: Boolean = true,
         speed: Float,
         sentencePauseMs: Int,
         onSynthesizingChanged: (Boolean) -> Unit,
@@ -347,10 +352,11 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
                                         rawChunkText = subChunk,
                                         voice = voiceData,
                                         steps = steps,
-                                        cfg = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+                                        cfg = cfg,
                                         sway = sway,
                                         speed = speed,
                                         seed = 42L + (idx * 17L) + subIdx,
+                                        clarityBoost = clarityBoost,
                                         isCancelled = { !isActive || cancelFlag.get() }
                                     )
                                     if (!isActive || cancelFlag.get()) return@launch
@@ -442,6 +448,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
     fun previewVoice(
         voiceName: String,
         steps: Int,
+        cfg: Float = VieNeuNanoOnnxEngine.DEFAULT_CFG,
+        clarityBoost: Boolean = true,
         speed: Float,
         onSynthesizingChanged: (Boolean) -> Unit,
         onCompleted: () -> Unit,
@@ -462,6 +470,8 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
             sentenceIndexOffset = 0,
             voiceName = voiceName,
             steps = steps,
+            cfg = cfg,
+            clarityBoost = clarityBoost,
             speed = speed,
             sentencePauseMs = 150,
             onSynthesizingChanged = onSynthesizingChanged,

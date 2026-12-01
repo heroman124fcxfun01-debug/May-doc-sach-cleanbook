@@ -30,6 +30,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,8 +59,9 @@ import com.example.ui.theme.NeoInkLight
 
 enum class AppMainTab(val label: String, val testTagName: String) {
     CLEAN_EPUB("Cleanbook", "nav_tab_clean_epub"),
-    BOOK_LIBRARY("Thư viện sách", "nav_tab_book_library"),
-    STUDIO("Studio", "nav_tab_studio")
+    BOOK_LIBRARY("Thư viện", "nav_tab_book_library"),
+    STUDIO("Studio", "nav_tab_studio"),
+    WDE("WDE", "nav_tab_wde")
 }
 
 /**
@@ -230,13 +232,22 @@ private fun FloatingNavTabItem(
                         modifier = Modifier.size(19.dp)
                     )
                 }
+
+                AppMainTab.WDE -> {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = tab.label,
+                        tint = contentTint,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(2.dp))
 
             Text(
                 text = tab.label,
-                fontSize = 10.5.sp,
+                fontSize = 10.sp,
                 lineHeight = 12.sp,
                 fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
                 color = contentTint,

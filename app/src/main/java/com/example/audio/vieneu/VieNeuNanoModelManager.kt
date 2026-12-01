@@ -52,7 +52,9 @@ sealed interface VieNeuModelDownloadState {
 object VieNeuNanoModelManager {
 
     const val HF_REPO_ID = "pnnbao-ump/VieNeu-TTS-v3-Nano"
+    const val HF_TURBO_REPO_ID = "pnnbao-ump/VieNeu-TTS-v3-Turbo"
     private const val HF_BASE_URL = "https://huggingface.co/$HF_REPO_ID/resolve/main"
+    private const val HF_TURBO_BASE_URL = "https://huggingface.co/$HF_TURBO_REPO_ID/resolve/main"
     private const val MODELS_DIR_NAME = "vieneu_nano_models"
     private const val MIN_VALID_FILE_BYTES = 16_384L
 
@@ -65,6 +67,9 @@ object VieNeuNanoModelManager {
     const val FILE_SPEAKER_ENCODER = "speaker_encoder.onnx"
     const val FILE_CODEC_ENCODER = "codec_encoder.onnx"
     const val FILE_REFERENCE_ENCODER = "reference_encoder.onnx"
+
+    // Bộ khử nhiễu AI cho giọng mẫu (Resemble-Enhance ONNX — tùy chọn, tự fallback nếu không tải được)
+    const val FILE_DENOISER = "denoiser.onnx"
 
     val MODEL_FILES: List<String> = listOf(
         FILE_TEXT_ENCODER,
@@ -119,6 +124,11 @@ object VieNeuNanoModelManager {
             val f = File(dir, name)
             f.exists() && f.length() >= MIN_VALID_FILE_BYTES
         }
+    }
+
+    fun isDenoiserReady(context: Context): Boolean {
+        val f = File(getModelDir(context), FILE_DENOISER)
+        return f.exists() && f.length() >= MIN_VALID_FILE_BYTES
     }
 
     fun refreshStatus(context: Context): VieNeuModelDownloadState {
@@ -319,6 +329,57 @@ object VieNeuNanoModelManager {
             throw IllegalStateException("Chưa tải đủ 3 tệp encoder nhân bản giọng. Vui lòng thử lại.")
         }
         onProgress("Đã tải xong 3 bộ encoder nhân bản giọng", 1f)
+    }
+
+    /**
+     * Tải bộ khử nhiễu AI `denoiser.onnx` (Resemble-Enhance) theo cơ chế tùy chọn:
+     * ưu tiên repo Nano, tự động fallback sang repo Turbo (giống `v3nano.py`).
+     * Trả về `true` nếu sẵn sàng, `false` nếu lỗi mạng/không có tệp để không chặn quá trình tạo giọng.
+     */
+    suspend fun ensureDenoiserDownloadedOptional(
+        context: Context,
+        onProgress: (statusText: String, progress: Float) -> Unit
+    ): Boolean {
+        val appContext = context.applicationContext
+        if (isDenoiserReady(appContext)) {
+            onProgress("Bộ khử nhiễu AI giọng mẫu đã sẵn sàng", 1f)
+            return true
+        }
+        val dir = getModelDir(appContext).apply { mkdirs() }
+        val destFile = File(dir, FILE_DENOISER)
+        val partFile = File(dir, "$FILE_DENOISER.part")
+        val candidateUrls = listOf(
+            "$HF_BASE_URL/$FILE_DENOISER",
+            "$HF_TURBO_BASE_URL/$FILE_DENOISER"
+        )
+        val currentCtx = kotlinx.coroutines.currentCoroutineContext()
+        for (url in candidateUrls) {
+            if (!currentCtx.isActive) throw CancellationException()
+            val ok = runCatching {
+                val existingBytes = if (partFile.exists()) partFile.length() else 0L
+                onProgress("Đang tải bộ lọc khử nhiễu AI cho giọng mẫu...", 0.05f)
+                downloadSingleFile(
+                    url = url,
+                    partFile = partFile,
+                    destFile = destFile,
+                    existingBytes = existingBytes,
+                    isCancelled = { !currentCtx.isActive }
+                ) { downloaded, total ->
+                    val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0.3f
+                    val sizeStr = if (total > 0L) "${formatBytes(downloaded)}/${formatBytes(total)}" else formatBytes(downloaded)
+                    onProgress("Đang tải bộ lọc khử nhiễu AI ($sizeStr)", frac)
+                }
+                isDenoiserReady(appContext)
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                runCatching { partFile.delete() }
+            }.getOrDefault(false)
+            if (ok) {
+                onProgress("Đã tải xong bộ lọc khử nhiễu AI", 1f)
+                return true
+            }
+        }
+        return false
     }
 
     private fun countReadyFiles(dir: File): Int {

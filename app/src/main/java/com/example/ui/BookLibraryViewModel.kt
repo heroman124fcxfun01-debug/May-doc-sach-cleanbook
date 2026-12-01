@@ -574,6 +574,25 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun openBookById(bookId: String, onReady: () -> Unit) {
+        val existing = _books.value.firstOrNull { it.id == bookId }
+        if (existing != null) {
+            openBookForReading(existing, onReady)
+        } else {
+            viewModelScope.launch {
+                val (allBooks, allCollections) = withContext(Dispatchers.IO) {
+                    libraryManager.loadLibraryIndex()
+                }
+                _books.value = allBooks
+                _collections.value = allCollections
+                val found = allBooks.firstOrNull { it.id == bookId }
+                if (found != null) {
+                    openBookForReading(found, onReady)
+                }
+            }
+        }
+    }
+
     fun selectChapter(
         chapterIndex: Int,
         startParagraphIndex: Int = 0,
@@ -733,6 +752,21 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     fun selectVieNeuSteps(steps: Int) {
         val clamped = steps.coerceIn(LibraryManager.MIN_VIENEU_STEPS, LibraryManager.MAX_VIENEU_STEPS)
         val updated = _readerPrefs.value.copy(vieNeuSteps = clamped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+        BookAudioPlaybackService.syncSettings(getApplication())
+    }
+
+    fun selectVieNeuCfg(cfg: Float) {
+        val clamped = cfg.coerceIn(LibraryManager.MIN_VIENEU_CFG, LibraryManager.MAX_VIENEU_CFG)
+        val updated = _readerPrefs.value.copy(vieNeuCfg = clamped)
+        _readerPrefs.value = updated
+        libraryManager.saveReaderPreferences(updated)
+        BookAudioPlaybackService.syncSettings(getApplication())
+    }
+
+    fun setVieNeuClarityBoost(enabled: Boolean) {
+        val updated = _readerPrefs.value.copy(vieNeuClarityBoost = enabled)
         _readerPrefs.value = updated
         libraryManager.saveReaderPreferences(updated)
         BookAudioPlaybackService.syncSettings(getApplication())

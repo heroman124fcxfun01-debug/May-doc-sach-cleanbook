@@ -113,6 +113,24 @@ object VieNeuTextNormalizer {
     }
 
     /**
+     * Exact port of `punc_norm` from `phonemize_text.py`:
+     * - Short utterances (< 5 words): strip trailing `[.,!?;:…]+` and append `.`
+     *   (prevents unnatural pitch spikes / choppy cadence on short clauses or titles).
+     * - Longer utterances: ensure terminal punctuation in `[,.!?]`.
+     */
+    fun puncNorm(text: String): String {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return ""
+        val words = trimmed.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        return if (words.size < 5) {
+            val stripped = trimmed.trimEnd('.', ',', '!', '?', ';', ':', '…')
+            if (stripped.isEmpty()) "" else "$stripped."
+        } else {
+            if (trimmed.last() in setOf(',', '.', '!', '?')) trimmed else "$trimmed."
+        }
+    }
+
+    /**
      * Tách đoạn văn thành các đoạn ngắn <= [maxChars] ký tự để đưa vào VieNeu-TTS v3 Nano
      * (tương ứng `chunk_text(..., max_chars=140)` trong `v3nano.py`).
      */

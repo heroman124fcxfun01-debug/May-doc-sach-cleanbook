@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -46,6 +47,8 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -74,6 +77,7 @@ import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosGreen
 import com.example.ui.theme.IosRed
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -196,6 +200,8 @@ fun VieNeuNanoSettingsSection(
     onCreateClonedVoice: () -> Unit = {},
     onSaveClonedVoice: () -> Unit = {},
     onSelectSteps: (Int) -> Unit,
+    onSelectCfg: (Float) -> Unit = {},
+    onToggleClarityBoost: (Boolean) -> Unit = {},
     onChangeSpeechRate: (Float) -> Unit,
     onChangeSentencePauseMs: (Int) -> Unit,
     modifier: Modifier = Modifier
@@ -1070,10 +1076,130 @@ fun VieNeuNanoSettingsSection(
                 }
             }
             Text(
-                text = "Khuyên dùng 8 bước trên điện thoại (nhanh gấp đôi, tự nhiên với sway=-1).",
+                text = "Mặc định 12 bước cho giọng trong và mượt. Chọn 8 bước nếu máy cấu hình nhẹ.",
                 fontSize = 9.5.sp,
                 color = secondaryInk
             )
+        }
+
+        HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))
+
+        // 3b. Độ thanh thoát giọng đọc (CFG) & Bộ lọc trong giọng (Clarity EQ 24 kHz)
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Tune,
+                        contentDescription = null,
+                        tint = IosBlue,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Độ thanh thoát (CFG)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryInk
+                    )
+                }
+                Text(
+                    text = String.format(Locale.US, "%.1f", readerPrefs.vieNeuCfg),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = IosBlue
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val cfgOptions = listOf(
+                    2.0f to "Mềm mại",
+                    2.5f to "Thanh thoát",
+                    3.0f to "Rõ nét"
+                )
+                cfgOptions.forEach { (cfgVal, label) ->
+                    val selected = abs(readerPrefs.vieNeuCfg - cfgVal) < 0.15f
+                    NeoBrutalistPressBox(
+                        onClick = { onSelectCfg(cfgVal) },
+                        isPill = false,
+                        cornerRadius = 10.dp,
+                        shadowOffset = 2.dp,
+                        pressDepth = 1.dp,
+                        borderWidth = 1.2.dp,
+                        containerColor = if (selected) IosBlue else itemBg,
+                        borderColor = borderCol,
+                        shadowColor = shadowCol,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("vieneu_cfg_${(cfgVal * 10).roundToInt()}")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Text(
+                                text = String.format(Locale.US, "%.1f", cfgVal),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (selected) Color.White else primaryInk
+                            )
+                            Text(
+                                text = label,
+                                fontSize = 9.sp,
+                                color = if (selected) Color.White.copy(alpha = 0.88f) else secondaryInk,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(itemBg)
+                    .border(1.dp, borderCol.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                    .clickable { onToggleClarityBoost(!readerPrefs.vieNeuClarityBoost) }
+                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                    .testTag("vieneu_clarity_eq_row"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text(
+                        text = "Lọc trong giọng (Clarity EQ)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = primaryInk
+                    )
+                    Text(
+                        text = "Khử âm đục 260 Hz & tăng độ thoáng âm sắc 24 kHz",
+                        fontSize = 9.5.sp,
+                        color = secondaryInk,
+                        lineHeight = 13.sp
+                    )
+                }
+                Switch(
+                    checked = readerPrefs.vieNeuClarityBoost,
+                    onCheckedChange = onToggleClarityBoost,
+                    colors = SwitchDefaults.colors(
+                        checkedThumbColor = Color.White,
+                        checkedTrackColor = IosBlue
+                    ),
+                    modifier = Modifier.testTag("vieneu_clarity_eq_switch")
+                )
+            }
         }
 
         HorizontalDivider(thickness = 0.8.dp, color = borderCol.copy(alpha = 0.25f))

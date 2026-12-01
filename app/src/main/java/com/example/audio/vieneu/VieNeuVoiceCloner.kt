@@ -115,11 +115,16 @@ object VieNeuVoiceCloner {
         val appContext = context.applicationContext
         val config = loadCloneConfig(appContext)
 
-        // 1. Ensure the 3 ONNX cloning encoders are downloaded (0.0 -> 0.55)
+        // 1. Ensure the 3 ONNX cloning encoders are downloaded (0.0 -> 0.48)
         if (!VieNeuNanoModelManager.areCloneModelsReady(appContext)) {
             VieNeuNanoModelManager.ensureCloneModelsDownloaded(appContext) { status, dlProg ->
-                onProgress(status, (dlProg * 0.55f).coerceIn(0.02f, 0.55f))
+                onProgress(status, (dlProg * 0.48f).coerceIn(0.02f, 0.48f))
             }
+        }
+
+        // 1b. Optionally download neural speech denoiser (denoiser.onnx) for crystal-clear voice samples (0.48 -> 0.58)
+        val denoiserReady = VieNeuNanoModelManager.ensureDenoiserDownloadedOptional(appContext) { status, dlProg ->
+            onProgress(status, (0.48f + dlProg * 0.10f).coerceIn(0.48f, 0.58f))
         }
 
         // 2. Decode imported audio to mono float32 (up to 30s)
@@ -139,20 +144,6 @@ object VieNeuVoiceCloner {
             throw IllegalArgumentException("Tệp âm thanh bị im lặng hoặc âm lượng quá nhỏ.")
         }
 
-        // 2b. Pre-clean reference audio (DC/rumble removal, VAD silence trim & pause collapse, RMS norm)
-        onProgress("Đang lọc tạp âm & cân bằng nhịp giọng mẫu...", 0.65f)
-        val cleanedSamples = VieNeuAudioDecoder.precleanReferenceAudio(
-            samples = decoded.samples,
-            sampleRate = decoded.sampleRate
-        )
-
-        // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx) on cleaned speech
-        onProgress("Đang trích xuất đặc trưng giọng nói (CAM++)...", 0.72f)
-        val wav16k = VieNeuAudioDecoder.resample(
-            cleanedSamples,
-            decoded.sampleRate,
-            VieNeuAudioDecoder.CAMPLUS_SAMPLE_RATE
-        )
         val env = OrtEnvironment.getEnvironment()
         val sessionOpts = OrtSession.SessionOptions().apply {
             setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
@@ -161,13 +152,52 @@ object VieNeuVoiceCloner {
         }
 
         try {
+            // 2a. Neural speech denoising (Resemble-Enhance ONNX @ 44.1 kHz) when available
+            var workingSamples = decoded.samples
+            var workingSr = decoded.sampleRate
+            var usedNeuralDenoiser = false
+            if (denoiserReady) {
+                onProgress("Đang khử tạp âm phòng bằng AI (Denoiser 44.1 kHz)...", 0.65f)
+                val denoiserPath = VieNeuNanoModelManager
+                    .getModelFile(appContext, VieNeuNanoModelManager.FILE_DENOISER)
+                    .absolutePath
+                val denoisedPair = runCatching {
+                    VieNeuOnnxDenoiser.denoise(
+                        samples = workingSamples,
+                        sampleRate = workingSr,
+                        modelPath = denoiserPath,
+                        env = env,
+                        opts = sessionOpts
+                    )
+                }.getOrNull()
+                if (denoisedPair != null && denoisedPair.first.isNotEmpty()) {
+                    workingSamples = denoisedPair.first
+                    workingSr = denoisedPair.second
+                    usedNeuralDenoiser = true
+                }
+            }
+
+            // 2b. Pre-clean reference audio (DC/rumble removal, VAD silence trim & pause collapse, RMS norm)
+            onProgress("Đang cân bằng âm lượng & nhịp giọng mẫu...", 0.70f)
+            val cleanedSamples = VieNeuAudioDecoder.precleanReferenceAudio(
+                samples = workingSamples,
+                sampleRate = workingSr
+            )
+
+            // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx) on cleaned speech
+            onProgress("Đang trích xuất đặc trưng giọng nói (CAM++)...", 0.76f)
+            val wav16k = VieNeuAudioDecoder.resample(
+                cleanedSamples,
+                workingSr,
+                VieNeuAudioDecoder.CAMPLUS_SAMPLE_RATE
+            )
             val speakerEmb = runSpeakerEncoder(appContext, env, sessionOpts, wav16k)
 
             // 4. Resample cleaned speech to 24 kHz, select densest 5.0s fluent window & run codec_encoder.onnx
-            onProgress("Đang phân tích ngữ điệu & âm sắc (24 kHz)...", 0.82f)
+            onProgress("Đang phân tích ngữ điệu & âm sắc (24 kHz)...", 0.84f)
             val wav24kFull = VieNeuAudioDecoder.resample(
                 cleanedSamples,
-                decoded.sampleRate,
+                workingSr,
                 config.sampleRate
             )
             val wav24k = VieNeuAudioDecoder.extractBestSpeechWindow(
@@ -219,7 +249,11 @@ object VieNeuVoiceCloner {
             }
             val voiceMeta = VieNeuVoiceMeta(
                 name = cleanName,
-                description = "Giọng tự tạo • Nhân bản từ ${decoded.displayName}",
+                description = if (usedNeuralDenoiser) {
+                    "Giọng tự tạo (đã lọc nhiễu AI) • ${decoded.displayName}"
+                } else {
+                    "Giọng tự tạo • Nhân bản từ ${decoded.displayName}"
+                },
                 gender = "custom",
                 refSeconds = decoded.durationSec,
                 isDefault = false,

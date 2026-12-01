@@ -723,6 +723,8 @@ class BookAudioPlaybackService : Service() {
             vieNeuPlayer.playChapterQueue(
                 items = chapterQueue,
                 steps = activePrefs.vieNeuSteps,
+                cfg = activePrefs.vieNeuCfg,
+                clarityBoost = activePrefs.vieNeuClarityBoost,
                 sentencePauseMs = activePrefs.sentencePauseMs,
                 interParagraphPauseMs = interParagraphPauseMs,
                 onSynthesizingChanged = { synthesizing ->
@@ -1025,6 +1027,8 @@ class BookAudioPlaybackService : Service() {
         vieNeuPlayer.previewVoice(
             voiceName = voiceName,
             steps = steps.coerceIn(LibraryManager.MIN_VIENEU_STEPS, LibraryManager.MAX_VIENEU_STEPS),
+            cfg = activePrefs.vieNeuCfg,
+            clarityBoost = activePrefs.vieNeuClarityBoost,
             speed = speed.coerceIn(0.70f, 1.80f),
             onSynthesizingChanged = { synth ->
                 mainHandler.post {
@@ -1418,20 +1422,22 @@ class BookAudioPlaybackService : Service() {
             )
         }
 
-        val toggleLabel = if (playing) "Tạm dừng" else "Phát tiếp"
+        val appName = getString(R.string.app_name)
+        val bookTitle = activeBookTitle.ifBlank { title.ifBlank { subtitle.ifBlank { appName } } }
+        val toggleIcon = if (playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
+        val toggleLabel = if (playing) "Tạm dừng" else "Phát"
+
         return NotificationCompat.Builder(this, AUDIO_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentTitle(appName)
+            .setContentText(bookTitle)
             .setContentIntent(openPending)
             .setOngoing(playing)
             .setOnlyAlertOnce(true)
+            .setShowWhen(false)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .addAction(0, "Trước", serviceActionPending(ACTION_PREV_PARAGRAPH, 11))
-            .addAction(0, toggleLabel, serviceActionPending(ACTION_TOGGLE_PLAY_PAUSE, 12))
-            .addAction(0, "Tiếp", serviceActionPending(ACTION_NEXT_PARAGRAPH, 13))
-            .addAction(0, "Dừng", serviceActionPending(ACTION_STOP, 14))
+            .addAction(toggleIcon, toggleLabel, serviceActionPending(ACTION_TOGGLE_PLAY_PAUSE, 12))
             .build()
     }
 

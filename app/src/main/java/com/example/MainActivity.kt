@@ -1,10 +1,12 @@
 package com.example
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.Display
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -45,8 +48,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -61,6 +66,7 @@ import com.example.data.ErrorMemoryManager
 import com.example.pipeline.FilePathResolver
 import com.example.pipeline.ProcessingPhase
 import com.example.service.BookAudioPlaybackService
+import com.example.service.WdeScraperForegroundService
 import com.example.ui.BookLibraryViewModel
 import com.example.ui.LibraryImportFlowState
 import com.example.ui.MainViewModel
@@ -68,6 +74,7 @@ import com.example.ui.components.AppMainTab
 import com.example.ui.components.EpubMetadataEditorDialog
 import com.example.ui.components.FloatingBackgroundAudioBanner
 import com.example.ui.components.FloatingBottomNavBar
+import com.example.ui.components.FloatingWdeStatusBanner
 import com.example.ui.components.LibraryReaderGeneralSettingsSheet
 import com.example.ui.components.SettingsDialog
 import com.example.ui.components.SpacingRepairDialog
@@ -78,7 +85,12 @@ import com.example.ui.screens.ManualEditorScreen
 import com.example.ui.screens.ProcessingScreen
 import com.example.ui.screens.ReviewScreen
 import com.example.ui.screens.StudioScreen
+import com.example.ui.screens.WdeBrowserScreen
+import com.example.ui.screens.WdeScreen
 import com.example.ui.theme.EpubCleanAITheme
+import com.example.wde.WdeNavigationEvent
+import com.example.wde.WdeScrapePhase
+import com.example.wde.WdeScraperEngine
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 
 import kotlinx.coroutines.CoroutineScope
@@ -92,6 +104,7 @@ const val ROUTE_BOOK_READER = "book_reader"
 const val ROUTE_PROCESSING = "processing"
 const val ROUTE_REVIEW = "review"
 const val ROUTE_MANUAL_EDITOR = "manual_editor"
+const val ROUTE_WDE_BROWSER = "wde_browser"
 
 class MainActivity : ComponentActivity() {
 
@@ -99,6 +112,8 @@ class MainActivity : ComponentActivity() {
         // Cài đặt trình bắt lỗi toàn cục ngay từ đầu để lưu stacktrace & hiển thị hộp thoại thay vì văng im lặng
         CrashReportStore.installUncaughtExceptionHandler(applicationContext)
         super.onCreate(savedInstanceState)
+        WdeScraperEngine.ensureInitialized(applicationContext)
+        handleWdeNavigationIntent(intent)
 
         // Khởi tạo tài nguyên PDFBox bất đồng bộ trên Dispatchers.IO (không chặn Main Thread lúc mở app)
         CoroutineScope(Dispatchers.IO).launch {
@@ -155,6 +170,29 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleWdeNavigationIntent(intent)
+    }
+
+    private fun handleWdeNavigationIntent(intent: Intent?) {
+        val action = intent?.getStringExtra(WdeScraperForegroundService.EXTRA_WDE_NAV_ACTION) ?: return
+        when (action) {
+            WdeScraperForegroundService.WDE_NAV_OPEN_BROWSER -> {
+                WdeScraperEngine.emitNavigationEvent(WdeNavigationEvent.OpenBrowser)
+            }
+            WdeScraperForegroundService.WDE_NAV_OPEN_BOOK -> {
+                val bookId = intent.getStringExtra(WdeScraperForegroundService.EXTRA_WDE_NAV_BOOK_ID)
+                if (!bookId.isNullOrBlank()) {
+                    WdeScraperEngine.emitNavigationEvent(WdeNavigationEvent.OpenBook(bookId))
+                }
+            }
+        }
+        intent.removeExtra(WdeScraperForegroundService.EXTRA_WDE_NAV_ACTION)
+        intent.removeExtra(WdeScraperForegroundService.EXTRA_WDE_NAV_BOOK_ID)
     }
 
     private fun enableHighRefreshRate() {
@@ -225,6 +263,36 @@ private fun EpubCleanNavHost(
     val vieNeuModelState by libraryViewModel.vieNeuModelState.collectAsStateWithLifecycle()
     val vieNeuVoices by libraryViewModel.vieNeuVoices.collectAsStateWithLifecycle()
     val vieNeuCloneState by libraryViewModel.vieNeuCloneState.collectAsStateWithLifecycle()
+    val wdeState by WdeScraperEngine.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.ensureInitialized(context)
+    }
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.libraryUpdatedEvents.collect {
+            libraryViewModel.refreshLibrary()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        WdeScraperEngine.navigationEvents.collect { event ->
+            when (event) {
+                is WdeNavigationEvent.OpenBrowser -> {
+                    navController.navigate(ROUTE_WDE_BROWSER) {
+                        launchSingleTop = true
+                    }
+                }
+                is WdeNavigationEvent.OpenBook -> {
+                    libraryViewModel.openBookById(event.bookId) {
+                        navController.navigate(ROUTE_BOOK_READER) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     LaunchedEffect(statusToastMessage) {
         val msg = statusToastMessage
@@ -713,6 +781,8 @@ private fun EpubCleanNavHost(
                             onSelectVieNeuVoice = { name -> libraryViewModel.selectVieNeuVoice(name) },
                             onDeleteCustomVieNeuVoice = { name -> libraryViewModel.deleteCustomVieNeuVoice(name) },
                             onSelectVieNeuSteps = { steps -> libraryViewModel.selectVieNeuSteps(steps) },
+                            onSelectVieNeuCfg = { cfg -> libraryViewModel.selectVieNeuCfg(cfg) },
+                            onToggleVieNeuClarityBoost = { enabled -> libraryViewModel.setVieNeuClarityBoost(enabled) },
                             onDownloadVieNeuModels = { libraryViewModel.downloadVieNeuModels() },
                             onCancelVieNeuDownload = { libraryViewModel.cancelVieNeuDownload() },
                             onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() },
@@ -722,8 +792,57 @@ private fun EpubCleanNavHost(
                             onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() }
                         )
                     }
+
+                    AppMainTab.WDE -> {
+                        WdeScreen(
+                            wdeState = wdeState,
+                            onOpenBrowserClick = {
+                                navController.navigate(ROUTE_WDE_BROWSER) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenUrlInBrowser = { rawUrl ->
+                                WdeScraperEngine.loadUrlOrSearch(context, rawUrl)
+                                navController.navigate(ROUTE_WDE_BROWSER) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onStopAndSaveClick = {
+                                WdeScraperEngine.stopAndBuildEpub(context)
+                            },
+                            onOpenScrapedBook = { bookId ->
+                                libraryViewModel.openBookById(bookId) {
+                                    navController.navigate(ROUTE_BOOK_READER) {
+                                        launchSingleTop = true
+                                    }
+                                }
+                            },
+                            onDismissCompleted = {
+                                WdeScraperEngine.dismissBannerOrCompleted()
+                            }
+                        )
+                    }
                 }
             }
+        }
+
+        composable(ROUTE_WDE_BROWSER) {
+            WdeBrowserScreen(
+                wdeState = wdeState,
+                onCloseBrowser = {
+                    navController.popBackStack()
+                },
+                onMinimizeToBackground = {
+                    navController.popBackStack()
+                },
+                onOpenCompletedBook = { bookId ->
+                    libraryViewModel.openBookById(bookId) {
+                        navController.navigate(ROUTE_BOOK_READER) {
+                            launchSingleTop = true
+                        }
+                    }
+                }
+            )
         }
 
         composable(ROUTE_BOOK_READER) {
@@ -781,6 +900,8 @@ private fun EpubCleanNavHost(
                 onSelectVieNeuVoice = { name -> libraryViewModel.selectVieNeuVoice(name) },
                 onDeleteCustomVieNeuVoice = { name -> libraryViewModel.deleteCustomVieNeuVoice(name) },
                 onSelectVieNeuSteps = { steps -> libraryViewModel.selectVieNeuSteps(steps) },
+                onSelectVieNeuCfg = { cfg -> libraryViewModel.selectVieNeuCfg(cfg) },
+                onToggleVieNeuClarityBoost = { enabled -> libraryViewModel.setVieNeuClarityBoost(enabled) },
                 onDownloadVieNeuModels = { libraryViewModel.downloadVieNeuModels() },
                 onCancelVieNeuDownload = { libraryViewModel.cancelVieNeuDownload() },
                 onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() },
@@ -903,9 +1024,82 @@ private fun EpubCleanNavHost(
         }
         }
 
+        // Invisible 1dp WebView host keeping Chromium JS & timers alive while WDE scrapes in background
+        if (wdeState.phase == WdeScrapePhase.RUNNING && currentRoute != ROUTE_WDE_BROWSER) {
+            var hiddenHost by remember { mutableStateOf<FrameLayout?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    hiddenHost?.let { WdeScraperEngine.detachWebViewIfHostedBy(it) }
+                }
+            }
+            AndroidView(
+                factory = { ctx ->
+                    FrameLayout(ctx).also { frame ->
+                        hiddenHost = frame
+                        WdeScraperEngine.attachWebView(ctx, frame)
+                    }
+                },
+                update = { frame ->
+                    hiddenHost = frame
+                    WdeScraperEngine.attachWebView(frame.context, frame)
+                },
+                modifier = Modifier
+                    .size(1.dp)
+                    .alpha(0f)
+            )
+        }
+
+        // Persistent floating WDE banner when running in background, paused on obstacle, or newly completed
+        val showWdeFloatingBanner = currentRoute != ROUTE_WDE_BROWSER && (
+            (wdeState.phase == WdeScrapePhase.RUNNING && wdeState.isRunningInBackground) ||
+                wdeState.phase == WdeScrapePhase.BUILDING_EPUB ||
+                wdeState.phase == WdeScrapePhase.PAUSED_OBSTACLE ||
+                (wdeState.phase == WdeScrapePhase.COMPLETED && !wdeState.completedBookId.isNullOrBlank())
+            )
+        val hasAudioBannerVisible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER
+        AnimatedVisibility(
+            visible = showWdeFloatingBanner,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .widthIn(max = 560.dp)
+                .padding(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = when {
+                        currentRoute == ROUTE_HOME && hasAudioBannerVisible -> 150.dp
+                        currentRoute == ROUTE_HOME -> 82.dp
+                        hasAudioBannerVisible -> 78.dp
+                        else -> 12.dp
+                    }
+                )
+        ) {
+            FloatingWdeStatusBanner(
+                wdeState = wdeState,
+                onOpenBrowser = {
+                    navController.navigate(ROUTE_WDE_BROWSER) {
+                        launchSingleTop = true
+                    }
+                },
+                onOpenCompletedBook = { bookId ->
+                    WdeScraperEngine.dismissBannerOrCompleted()
+                    libraryViewModel.openBookById(bookId) {
+                        navController.navigate(ROUTE_BOOK_READER) {
+                            launchSingleTop = true
+                        }
+                    }
+                },
+                onDismiss = {
+                    WdeScraperEngine.dismissBannerOrCompleted()
+                }
+            )
+        }
+
         // Persistent floating Now Playing pill when background audio is active outside BookReaderScreen
         AnimatedVisibility(
-            visible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER,
+            visible = audioPlaybackState.hasActiveSession && currentRoute != ROUTE_BOOK_READER && currentRoute != ROUTE_WDE_BROWSER,
             enter = slideInVertically { it } + fadeIn(),
             exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
@@ -936,7 +1130,7 @@ private fun EpubCleanNavHost(
             )
         }
 
-        // Frosted-Glass Floating Bottom Navigation Pill (3 Tabs: Cleanbook | Thư viện sách | Studio)
+        // Frosted-Glass Floating Bottom Navigation Pill (4 Tabs: Cleanbook | Thư viện | Studio | WDE)
         AnimatedVisibility(
             visible = currentRoute == ROUTE_HOME,
             enter = slideInVertically { it } + fadeIn(),

@@ -135,6 +135,8 @@ fun ReaderAudioSettingsSheetContent(
     onSelectVieNeuVoice: (String) -> Unit = {},
     onDeleteCustomVieNeuVoice: (String) -> Unit = {},
     onSelectVieNeuSteps: (Int) -> Unit = {},
+    onSelectVieNeuCfg: (Float) -> Unit = {},
+    onToggleVieNeuClarityBoost: (Boolean) -> Unit = {},
     onDownloadVieNeuModels: () -> Unit = {},
     onCancelVieNeuDownload: () -> Unit = {},
     onDeleteVieNeuModels: () -> Unit = {},
@@ -273,6 +275,8 @@ fun ReaderAudioSettingsSheetContent(
                     onCreateClonedVoice = onCreateClonedVieNeuVoice,
                     onSaveClonedVoice = onSaveClonedVieNeuVoice,
                     onSelectSteps = onSelectVieNeuSteps,
+                    onSelectCfg = onSelectVieNeuCfg,
+                    onToggleClarityBoost = onToggleVieNeuClarityBoost,
                     onChangeSpeechRate = onAdvancedRateChanged,
                     onChangeSentencePauseMs = onSentencePauseChanged
                 )

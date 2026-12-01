@@ -247,4 +247,73 @@ class VieNeuNanoUnitTest {
         val rms = kotlin.math.sqrt(sumSq / best5s.size)
         assertTrue("Expected dense speech window with RMS > 0.14, got $rms", rms > 0.14)
     }
+
+    @Test
+    fun testOnnxDenoiserMixedRadix1680StftIstftRoundTrip() {
+        // 0.25s multi-tone signal @ 44.1 kHz
+        val sr = com.example.audio.vieneu.VieNeuOnnxDenoiser.WAV_RATE
+        val n = sr / 4
+        val orig = FloatArray(n) { i ->
+            (0.45 * sin(2.0 * PI * 220.0 * i / sr) +
+                0.30 * sin(2.0 * PI * 1100.0 * i / sr) +
+                0.15 * sin(2.0 * PI * 4200.0 * i / sr)).toFloat()
+        }
+        val padded = FloatArray(n + com.example.audio.vieneu.VieNeuOnnxDenoiser.NPAD)
+        System.arraycopy(orig, 0, padded, 0, n)
+
+        val stft = com.example.audio.vieneu.VieNeuOnnxDenoiser.stft(padded)
+        assertTrue("Expected positive STFT frames", stft.frames > 10)
+        assertEquals(com.example.audio.vieneu.VieNeuOnnxDenoiser.N_FREQ * stft.frames, stft.mag.size)
+
+        val rec = com.example.audio.vieneu.VieNeuOnnxDenoiser.istft(stft.mag, stft.cos, stft.sin, stft.frames)
+        assertTrue("Reconstructed length should cover original length", rec.size >= n)
+
+        // Compare interior away from tail replicate boundary
+        var maxErr = 0f
+        for (i in 0 until n - 1000) {
+            val err = abs(rec[i] - orig[i])
+            if (err > maxErr) maxErr = err
+        }
+        assertTrue("STFT->iSTFT 1680-pt roundtrip error too high: $maxErr", maxErr < 1e-4f)
+    }
+
+    @Test
+    fun testPuncNormMatchesPhonemizeTextRules() {
+        assertEquals("Xin chào bạn.", VieNeuTextNormalizer.puncNorm("Xin chào bạn!"))
+        assertEquals("Chương một.", VieNeuTextNormalizer.puncNorm("Chương một..."))
+        assertEquals(
+            "Hôm nay trời rất đẹp phải không?",
+            VieNeuTextNormalizer.puncNorm("Hôm nay trời rất đẹp phải không?")
+        )
+        assertEquals(
+            "Một buổi sáng yên bình trên sườn đồi.",
+            VieNeuTextNormalizer.puncNorm("Một buổi sáng yên bình trên sườn đồi")
+        )
+    }
+
+    @Test
+    fun testClarityEqAndCosineTrimFadeProduceCleanBoundedPcm16() {
+        val sr = 24_000
+        // 0.3s leading silence + 0.5s 1 kHz voice-like tone + 0.3s trailing silence
+        val wav = FloatArray((sr * 1.1).toInt())
+        val toneStart = (sr * 0.3).toInt()
+        val toneEnd = (sr * 0.8).toInt()
+        for (i in toneStart until toneEnd) {
+            wav[i] = (0.5 * sin(2.0 * PI * 300.0 * i / sr) + 0.3 * sin(2.0 * PI * 3600.0 * i / sr)).toFloat()
+        }
+        val pcm = com.example.audio.vieneu.VieNeuNanoOnnxEngine.postProcessWaveformToPcm16(
+            wav = wav,
+            sr = sr,
+            clarityBoost = true
+        )
+        // Trimmed to ~0.58s (0.5s tone + 40ms each side)
+        assertTrue(
+            "Expected trimmed PCM length around 0.55..0.65s, got ${pcm.size.toFloat() / sr}s",
+            pcm.size in (sr * 0.52).toInt()..(sr * 0.68).toInt()
+        )
+        // Cosine fade starts and ends at 0
+        assertEquals(0, pcm.first().toInt())
+        assertEquals(0, pcm.last().toInt())
+        assertTrue("PCM should have active energy", pcm.maxOf { abs(it.toInt()) } > 8000)
+    }
 }

@@ -224,6 +224,7 @@ private fun EpubCleanNavHost(
     val audioPlaybackState by libraryViewModel.audioPlaybackState.collectAsStateWithLifecycle()
     val vieNeuModelState by libraryViewModel.vieNeuModelState.collectAsStateWithLifecycle()
     val vieNeuVoices by libraryViewModel.vieNeuVoices.collectAsStateWithLifecycle()
+    val vieNeuCloneState by libraryViewModel.vieNeuCloneState.collectAsStateWithLifecycle()
 
     LaunchedEffect(statusToastMessage) {
         val msg = statusToastMessage
@@ -707,12 +708,18 @@ private fun EpubCleanNavHost(
                             },
                             vieNeuModelState = vieNeuModelState,
                             vieNeuVoices = vieNeuVoices,
+                            vieNeuCloneState = vieNeuCloneState,
                             onSelectTtsEngine = { engine -> libraryViewModel.selectTtsEngineType(engine) },
                             onSelectVieNeuVoice = { name -> libraryViewModel.selectVieNeuVoice(name) },
+                            onDeleteCustomVieNeuVoice = { name -> libraryViewModel.deleteCustomVieNeuVoice(name) },
                             onSelectVieNeuSteps = { steps -> libraryViewModel.selectVieNeuSteps(steps) },
                             onDownloadVieNeuModels = { libraryViewModel.downloadVieNeuModels() },
                             onCancelVieNeuDownload = { libraryViewModel.cancelVieNeuDownload() },
-                            onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() }
+                            onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() },
+                            onImportVieNeuCloneAudio = { uri -> libraryViewModel.onImportVieNeuCloneAudio(uri) },
+                            onUpdateVieNeuCloneVoiceName = { name -> libraryViewModel.onUpdateVieNeuCloneVoiceName(name) },
+                            onCreateClonedVieNeuVoice = { libraryViewModel.createClonedVieNeuVoice() },
+                            onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() }
                         )
                     }
                 }
@@ -769,12 +776,18 @@ private fun EpubCleanNavHost(
                 onDeleteCustomAmbient = { id -> libraryViewModel.deleteCustomAmbientTrack(id) },
                 vieNeuModelState = vieNeuModelState,
                 vieNeuVoices = vieNeuVoices,
+                vieNeuCloneState = vieNeuCloneState,
                 onSelectTtsEngine = { engine -> libraryViewModel.selectTtsEngineType(engine) },
                 onSelectVieNeuVoice = { name -> libraryViewModel.selectVieNeuVoice(name) },
+                onDeleteCustomVieNeuVoice = { name -> libraryViewModel.deleteCustomVieNeuVoice(name) },
                 onSelectVieNeuSteps = { steps -> libraryViewModel.selectVieNeuSteps(steps) },
                 onDownloadVieNeuModels = { libraryViewModel.downloadVieNeuModels() },
                 onCancelVieNeuDownload = { libraryViewModel.cancelVieNeuDownload() },
-                onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() }
+                onDeleteVieNeuModels = { libraryViewModel.deleteVieNeuModels() },
+                onImportVieNeuCloneAudio = { uri -> libraryViewModel.onImportVieNeuCloneAudio(uri) },
+                onUpdateVieNeuCloneVoiceName = { name -> libraryViewModel.onUpdateVieNeuCloneVoiceName(name) },
+                onCreateClonedVieNeuVoice = { libraryViewModel.createClonedVieNeuVoice() },
+                onSaveClonedVieNeuVoice = { libraryViewModel.saveClonedVieNeuVoice() }
             )
         }
 

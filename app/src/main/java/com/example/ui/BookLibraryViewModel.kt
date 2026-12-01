@@ -6,8 +6,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.DetectedCharacter
+import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuNanoModelManager
+import com.example.audio.vieneu.VieNeuVoiceCloner
 import com.example.audio.vieneu.VieNeuVoiceMeta
 import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.BookCollection
@@ -60,6 +62,18 @@ data class ActiveBookReaderState(
     val scannedCharacters: List<DetectedCharacter> = emptyList(),
     val showCharacterVoicePicker: Boolean = false,
     val characterVoiceAssignments: Map<String, ReaderVoiceProfile> = emptyMap()
+)
+
+data class VieNeuCloneUiState(
+    val importedUri: Uri? = null,
+    val importedFileName: String? = null,
+    val customVoiceName: String = "",
+    val isCloning: Boolean = false,
+    val cloneProgress: Float = 0f,
+    val cloneStatusText: String? = null,
+    val draftReady: Boolean = false,
+    val draftDurationSec: Float = 0f,
+    val errorMessage: String? = null
 )
 
 sealed interface LibraryImportFlowState {
@@ -132,7 +146,11 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
     private val _vieNeuVoices = MutableStateFlow<List<VieNeuVoiceMeta>>(emptyList())
     val vieNeuVoices: StateFlow<List<VieNeuVoiceMeta>> = _vieNeuVoices.asStateFlow()
 
+    private val _vieNeuCloneState = MutableStateFlow(VieNeuCloneUiState())
+    val vieNeuCloneState: StateFlow<VieNeuCloneUiState> = _vieNeuCloneState.asStateFlow()
+
     private var batchImportJob: Job? = null
+    private var voiceCloneJob: Job? = null
 
     init {
         refreshLibrary()
@@ -730,9 +748,177 @@ class BookLibraryViewModel(application: Application) : AndroidViewModel(applicat
 
     fun deleteVieNeuModels() {
         val app = getApplication<Application>()
+        voiceCloneJob?.cancel()
+        voiceCloneJob = null
         BookAudioPlaybackService.releaseVieNeuEngine(app)
         VieNeuNanoModelManager.deleteModels(app)
-        _statusMessage.value = "Đã xóa 4 tệp mô hình VieNeu v3 Nano để giải phóng bộ nhớ"
+        _statusMessage.value = "Đã xóa các tệp mô hình VieNeu v3 Nano để giải phóng bộ nhớ"
+    }
+
+    fun onImportVieNeuCloneAudio(uri: Uri) {
+        val app = getApplication<Application>()
+        voiceCloneJob?.cancel()
+        voiceCloneJob = null
+        BookAudioPlaybackService.stopPreview(app)
+        VieNeuVoiceRepository.clearDraftVoice()
+
+        val displayName = VieNeuAudioDecoder.queryDisplayName(app, uri)
+        val suggestedVoiceName = displayName
+            .substringBeforeLast('.')
+            .replace('_', ' ')
+            .replace('-', ' ')
+            .trim()
+            .take(32)
+            .ifBlank { "Giọng tự tạo" }
+
+        _vieNeuCloneState.value = VieNeuCloneUiState(
+            importedUri = uri,
+            importedFileName = displayName,
+            customVoiceName = suggestedVoiceName,
+            isCloning = false,
+            cloneProgress = 0f,
+            cloneStatusText = null,
+            draftReady = false,
+            draftDurationSec = 0f,
+            errorMessage = null
+        )
+    }
+
+    fun onUpdateVieNeuCloneVoiceName(name: String) {
+        val clipped = name.take(36)
+        _vieNeuCloneState.update { it.copy(customVoiceName = clipped) }
+        val existingDraft = VieNeuVoiceRepository.getDraftVoice()
+        if (existingDraft != null) {
+            val updatedName = clipped.trim().ifBlank { existingDraft.meta.name }
+            VieNeuVoiceRepository.setDraftVoice(
+                existingDraft.copy(meta = existingDraft.meta.copy(name = updatedName))
+            )
+        }
+    }
+
+    fun createClonedVieNeuVoice() {
+        val current = _vieNeuCloneState.value
+        val uri = current.importedUri ?: run {
+            _vieNeuCloneState.update {
+                it.copy(errorMessage = "Vui lòng bấm Import để chọn tệp âm thanh mẫu trước.")
+            }
+            return
+        }
+        if (current.isCloning) return
+
+        val app = getApplication<Application>()
+        BookAudioPlaybackService.stopPreview(app)
+        VieNeuVoiceRepository.clearDraftVoice()
+
+        voiceCloneJob?.cancel()
+        voiceCloneJob = viewModelScope.launch(Dispatchers.IO) {
+            _vieNeuCloneState.update {
+                it.copy(
+                    isCloning = true,
+                    draftReady = false,
+                    cloneProgress = 0.03f,
+                    cloneStatusText = "Đang chuẩn bị tạo giọng nhân bản...",
+                    errorMessage = null
+                )
+            }
+            try {
+                val draft = VieNeuVoiceCloner.cloneFromUri(
+                    context = app,
+                    audioUri = uri,
+                    voiceName = _vieNeuCloneState.value.customVoiceName
+                ) { statusText, progress ->
+                    _vieNeuCloneState.update {
+                        it.copy(
+                            cloneStatusText = statusText,
+                            cloneProgress = progress.coerceIn(0f, 1f)
+                        )
+                    }
+                }
+                ensureActive()
+                VieNeuVoiceRepository.setDraftVoice(draft.voiceData)
+                val secLabel = String.format(java.util.Locale.US, "%.1f", draft.durationSec)
+                _vieNeuCloneState.update {
+                    it.copy(
+                        isCloning = false,
+                        draftReady = true,
+                        draftDurationSec = draft.durationSec,
+                        cloneProgress = 1f,
+                        cloneStatusText = "Đã tạo giọng xong (${secLabel}s). Bấm Nghe thử hoặc Lưu!",
+                        errorMessage = null
+                    )
+                }
+            } catch (_: CancellationException) {
+                _vieNeuCloneState.update {
+                    it.copy(isCloning = false, cloneStatusText = null, cloneProgress = 0f)
+                }
+            } catch (e: Exception) {
+                val friendly = when {
+                    e.message?.contains("Unable to resolve host", ignoreCase = true) == true ->
+                        "Cần kết nối mạng lần đầu để tải 3 bộ encoder nhân bản giọng từ HuggingFace."
+                    e.message?.contains("timeout", ignoreCase = true) == true ->
+                        "Quá thời gian tải bộ encoder nhân bản giọng. Vui lòng bấm Tạo lại."
+                    else -> e.message ?: "Không thể tạo giọng từ tệp âm thanh này."
+                }
+                _vieNeuCloneState.update {
+                    it.copy(
+                        isCloning = false,
+                        draftReady = false,
+                        cloneProgress = 0f,
+                        cloneStatusText = null,
+                        errorMessage = friendly
+                    )
+                }
+            }
+        }
+    }
+
+    fun saveClonedVieNeuVoice() {
+        val state = _vieNeuCloneState.value
+        val draft = VieNeuVoiceRepository.getDraftVoice()
+        if (!state.draftReady || draft == null) {
+            _statusMessage.value = "Hãy bấm Tạo giọng trước khi lưu"
+            return
+        }
+        val app = getApplication<Application>()
+        BookAudioPlaybackService.stopPreview(app)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val savedMeta = VieNeuVoiceRepository.saveCustomVoice(
+                    context = app,
+                    rawName = state.customVoiceName.ifBlank { draft.meta.name },
+                    speakerEmb = draft.speakerEmb,
+                    styleTokens = draft.styleTokens,
+                    refSeconds = state.draftDurationSec.takeIf { it > 0f } ?: draft.meta.refSeconds,
+                    sourceFileName = state.importedFileName ?: "audio_sample"
+                )
+                val refreshedCatalog = VieNeuVoiceRepository.loadVoiceCatalog(app)
+                VieNeuVoiceRepository.clearDraftVoice()
+                _vieNeuVoices.value = refreshedCatalog
+                withContext(Dispatchers.Main) {
+                    selectVieNeuVoice(savedMeta.name)
+                    _vieNeuCloneState.value = VieNeuCloneUiState()
+                    _statusMessage.value = "Đã lưu và chọn giọng đọc \"${savedMeta.name}\""
+                }
+            }.onFailure { err ->
+                _statusMessage.value = "Lỗi lưu giọng đọc: ${err.message}"
+            }
+        }
+    }
+
+    fun deleteCustomVieNeuVoice(voiceName: String) {
+        val app = getApplication<Application>()
+        BookAudioPlaybackService.stopPreview(app)
+        viewModelScope.launch(Dispatchers.IO) {
+            val refreshed = VieNeuVoiceRepository.deleteCustomVoice(app, voiceName)
+            _vieNeuVoices.value = refreshed
+            withContext(Dispatchers.Main) {
+                if (_readerPrefs.value.vieNeuVoiceName == voiceName) {
+                    selectVieNeuVoice(VieNeuVoiceRepository.DEFAULT_VOICE_NAME)
+                }
+                _statusMessage.value = "Đã xóa giọng tự tạo \"$voiceName\""
+            }
+        }
     }
 
     fun selectNarratorVoice(profile: ReaderVoiceProfile) {

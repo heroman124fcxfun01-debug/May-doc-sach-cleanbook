@@ -1,11 +1,16 @@
 package com.example
 
+import com.example.audio.vieneu.VieNeuAudioDecoder
 import com.example.audio.vieneu.VieNeuPhonemizer
 import com.example.audio.vieneu.VieNeuTextNormalizer
+import com.example.audio.vieneu.VieNeuVoiceCloner
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.sin
 
 class VieNeuNanoUnitTest {
 
@@ -124,5 +129,74 @@ class VieNeuNanoUnitTest {
         assertTrue("Emotion 1 should map to ①, got: $ipa", ipa.contains("①"))
         val ids = VieNeuPhonemizer.encodeToIds(ipa, vocab)
         assertTrue("Encoded IDs should contain emotion_1 token id 72", 72L in ids)
+    }
+
+    @Test
+    fun testKaldi80MelFbankProducesCmnZeroMeanFeatures() {
+        // 1 second of 440 Hz + 880 Hz test tone at 16 kHz
+        val sr = 16_000
+        val wav = FloatArray(sr) { i ->
+            (0.5 * sin(2.0 * PI * 440.0 * i / sr) + 0.25 * sin(2.0 * PI * 880.0 * i / sr)).toFloat()
+        }
+        val (fbank, numFrames) = VieNeuAudioDecoder.computeKaldi80MelFbank(wav)
+
+        // snip_edges=true: 1 + (16000 - 400) / 160 = 98 frames
+        assertEquals(98, numFrames)
+        assertEquals(numFrames * 80, fbank.size)
+        assertTrue("All fbank features must be finite", fbank.all { it.isFinite() })
+
+        // Verify utterance CMN: mean of each mel bin across all frames must be ~0.0
+        for (m in 0 until 80) {
+            var sum = 0.0
+            for (t in 0 until numFrames) {
+                sum += fbank[t * 80 + m]
+            }
+            val mean = sum / numFrames
+            assertTrue("Bin $m mean should be ~0 after CMN, got $mean", abs(mean) < 1e-4)
+        }
+    }
+
+    @Test
+    fun testWindowedSincResamplerDownsamplingAndUpsampling() {
+        val sr48 = 48_000
+        val wav48 = FloatArray(sr48 / 2) { i ->
+            (0.7 * sin(2.0 * PI * 300.0 * i / sr48)).toFloat()
+        }
+        val wav16 = VieNeuAudioDecoder.resample(wav48, 48_000, 16_000)
+        assertEquals(8_000, wav16.size)
+        assertTrue("Resampled 16 kHz signal must remain bounded", wav16.all { it in -1f..1f })
+
+        val wav24 = VieNeuAudioDecoder.resample(wav16, 16_000, 24_000)
+        assertEquals(12_000, wav24.size)
+        assertTrue("Resampled 24 kHz signal must remain bounded", wav24.all { it in -1f..1f })
+    }
+
+    @Test
+    fun testGroupLatentAndCropMatchesV3NanoLayout() {
+        // C = 2, T = 5, group = 3 -> pads T to 6, T_grp = 2, outChannels = 6
+        // Channel 0: [1, 2, 3, 4, 5] -> padded [1, 2, 3, 4, 5, 0]
+        // Channel 1: [10, 20, 30, 40, 50] -> padded [10, 20, 30, 40, 50, 0]
+        // Expected numpy reshape(1, 2, 2, 3).transpose(0, 1, 3, 2).reshape(1, 6, 2):
+        // outCh 0 (c=0,k=0): [1, 4]
+        // outCh 1 (c=0,k=1): [2, 5]
+        // outCh 2 (c=0,k=2): [3, 0]
+        // outCh 3 (c=1,k=0): [10, 40]
+        // outCh 4 (c=1,k=1): [20, 50]
+        // outCh 5 (c=1,k=2): [30, 0]
+        val z = floatArrayOf(1f, 2f, 3f, 4f, 5f, 10f, 20f, 30f, 40f, 50f)
+        val (grouped, tGrp) = VieNeuVoiceCloner.groupLatent(z, channels = 2, frames = 5, group = 3)
+        assertEquals(2, tGrp)
+        assertEquals(12, grouped.size)
+        val expected = floatArrayOf(1f, 4f, 2f, 5f, 3f, 0f, 10f, 40f, 20f, 50f, 30f, 0f)
+        for (i in expected.indices) {
+            assertEquals("Mismatch at index $i", expected[i], grouped[i], 1e-6f)
+        }
+
+        val (cropped, keepFrames) = VieNeuVoiceCloner.cropChannelsFirst(grouped, channels = 6, frames = tGrp, maxFrames = 1)
+        assertEquals(1, keepFrames)
+        val expectedCropped = floatArrayOf(1f, 2f, 3f, 10f, 20f, 30f)
+        for (i in expectedCropped.indices) {
+            assertEquals("Crop mismatch at index $i", expectedCropped[i], cropped[i], 1e-6f)
+        }
     }
 }

@@ -74,6 +74,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.DetectedCharacter
 import com.example.audio.vieneu.VieNeuModelDownloadState
@@ -84,6 +85,7 @@ import com.example.data.ReaderPreferences
 import com.example.data.ReaderVoiceProfile
 import com.example.data.TtsEngineType
 import com.example.service.DeviceOfflineVoice
+import com.example.ui.VieNeuCloneUiState
 import com.example.ui.theme.IosBlue
 import com.example.ui.theme.IosRed
 
@@ -127,14 +129,21 @@ fun ReaderAudioSettingsSheetContent(
     onDeleteCustomAmbient: (String) -> Unit = {},
     vieNeuModelState: VieNeuModelDownloadState = VieNeuModelDownloadState.NotDownloaded(),
     vieNeuVoices: List<VieNeuVoiceMeta> = emptyList(),
+    vieNeuCloneState: VieNeuCloneUiState = VieNeuCloneUiState(),
     isSynthesizingAi: Boolean = false,
     onSelectTtsEngine: (TtsEngineType) -> Unit = {},
     onSelectVieNeuVoice: (String) -> Unit = {},
+    onDeleteCustomVieNeuVoice: (String) -> Unit = {},
     onSelectVieNeuSteps: (Int) -> Unit = {},
     onDownloadVieNeuModels: () -> Unit = {},
     onCancelVieNeuDownload: () -> Unit = {},
     onDeleteVieNeuModels: () -> Unit = {},
     onPreviewVieNeuVoice: (voiceName: String, steps: Int, speed: Float) -> Unit = { _, _, _ -> },
+    onPreviewVieNeuCloneDraft: (steps: Int, speed: Float) -> Unit = { _, _ -> },
+    onImportVieNeuCloneAudio: (Uri) -> Unit = {},
+    onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
+    onCreateClonedVieNeuVoice: () -> Unit = {},
+    onSaveClonedVieNeuVoice: () -> Unit = {},
     onClose: () -> Unit
 ) {
     var narratorDropdownExpanded by remember { mutableStateOf(false) }
@@ -248,6 +257,7 @@ fun ReaderAudioSettingsSheetContent(
                     readerPrefs = readerPrefs,
                     modelState = vieNeuModelState,
                     voices = vieNeuVoices,
+                    cloneState = vieNeuCloneState,
                     activePreviewTag = activePreviewTag,
                     isSynthesizingAi = isSynthesizingAi,
                     previewTag = "reader_vieneu_preview",
@@ -255,7 +265,13 @@ fun ReaderAudioSettingsSheetContent(
                     onCancelDownload = onCancelVieNeuDownload,
                     onDeleteModels = onDeleteVieNeuModels,
                     onSelectVoice = onSelectVieNeuVoice,
+                    onDeleteCustomVoice = onDeleteCustomVieNeuVoice,
                     onPreviewVoice = onPreviewVieNeuVoice,
+                    onPreviewCloneDraft = onPreviewVieNeuCloneDraft,
+                    onImportCloneAudio = onImportVieNeuCloneAudio,
+                    onUpdateCloneVoiceName = onUpdateVieNeuCloneVoiceName,
+                    onCreateClonedVoice = onCreateClonedVieNeuVoice,
+                    onSaveClonedVoice = onSaveClonedVieNeuVoice,
                     onSelectSteps = onSelectVieNeuSteps,
                     onChangeSpeechRate = onAdvancedRateChanged,
                     onChangeSentencePauseMs = onSentencePauseChanged

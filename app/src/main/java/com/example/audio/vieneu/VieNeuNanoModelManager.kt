@@ -61,11 +61,22 @@ object VieNeuNanoModelManager {
     const val FILE_VECTOR_ESTIMATOR = "vector_estimator.onnx"
     const val FILE_CODEC_DECODER = "codec_decoder.onnx"
 
+    // 3 bộ encoder ONNX dùng riêng cho tính năng Nhân bản giọng (Instant Voice Cloning)
+    const val FILE_SPEAKER_ENCODER = "speaker_encoder.onnx"
+    const val FILE_CODEC_ENCODER = "codec_encoder.onnx"
+    const val FILE_REFERENCE_ENCODER = "reference_encoder.onnx"
+
     val MODEL_FILES: List<String> = listOf(
         FILE_TEXT_ENCODER,
         FILE_DURATION_PREDICTOR,
         FILE_VECTOR_ESTIMATOR,
         FILE_CODEC_DECODER
+    )
+
+    val CLONE_MODEL_FILES: List<String> = listOf(
+        FILE_SPEAKER_ENCODER,
+        FILE_CODEC_ENCODER,
+        FILE_REFERENCE_ENCODER
     )
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -97,6 +108,14 @@ object VieNeuNanoModelManager {
     fun areAllModelsReady(context: Context): Boolean {
         val dir = getModelDir(context)
         return MODEL_FILES.all { name ->
+            val f = File(dir, name)
+            f.exists() && f.length() >= MIN_VALID_FILE_BYTES
+        }
+    }
+
+    fun areCloneModelsReady(context: Context): Boolean {
+        val dir = getModelDir(context)
+        return CLONE_MODEL_FILES.all { name ->
             val f = File(dir, name)
             f.exists() && f.length() >= MIN_VALID_FILE_BYTES
         }
@@ -244,6 +263,64 @@ object VieNeuNanoModelManager {
         )
     }
 
+    suspend fun ensureCloneModelsDownloaded(
+        context: Context,
+        onProgress: (statusText: String, overallProgress: Float) -> Unit
+    ) {
+        val appContext = context.applicationContext
+        if (areCloneModelsReady(appContext)) {
+            onProgress("Đã sẵn sàng 3 bộ encoder nhân bản giọng", 1f)
+            return
+        }
+        val dir = getModelDir(appContext).apply { mkdirs() }
+        val totalFiles = CLONE_MODEL_FILES.size
+        for ((index, fileName) in CLONE_MODEL_FILES.withIndex()) {
+            if (!kotlinx.coroutines.currentCoroutineContext().isActive) throw CancellationException()
+            val destFile = File(dir, fileName)
+            if (destFile.exists() && destFile.length() >= MIN_VALID_FILE_BYTES) {
+                onProgress(
+                    "Đã có $fileName (${index + 1}/$totalFiles)",
+                    (index + 1).toFloat() / totalFiles.toFloat()
+                )
+                continue
+            }
+            val partFile = File(dir, "$fileName.part")
+            val existingBytes = if (partFile.exists()) partFile.length() else 0L
+            val url = "$HF_BASE_URL/$fileName"
+            val label = when (fileName) {
+                FILE_SPEAKER_ENCODER -> "encoder giọng nói"
+                FILE_CODEC_ENCODER -> "encoder âm sắc"
+                FILE_REFERENCE_ENCODER -> "encoder phong cách"
+                else -> fileName
+            }
+            onProgress(
+                "Đang tải $label (${index + 1}/$totalFiles)...",
+                index.toFloat() / totalFiles.toFloat()
+            )
+            val currentCtx = kotlinx.coroutines.currentCoroutineContext()
+            downloadSingleFile(
+                url = url,
+                partFile = partFile,
+                destFile = destFile,
+                existingBytes = existingBytes,
+                isCancelled = { !currentCtx.isActive }
+            ) { downloaded, total ->
+                val frac = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                val overall = ((index + frac) / totalFiles.toFloat()).coerceIn(0f, 0.999f)
+                val sizeStr = if (total > 0L) {
+                    "${formatBytes(downloaded)}/${formatBytes(total)}"
+                } else {
+                    formatBytes(downloaded)
+                }
+                onProgress("Đang tải $label (${index + 1}/$totalFiles • $sizeStr)", overall)
+            }
+        }
+        if (!areCloneModelsReady(appContext)) {
+            throw IllegalStateException("Chưa tải đủ 3 tệp encoder nhân bản giọng. Vui lòng thử lại.")
+        }
+        onProgress("Đã tải xong 3 bộ encoder nhân bản giọng", 1f)
+    }
+
     private fun countReadyFiles(dir: File): Int {
         return MODEL_FILES.count { name ->
             val f = File(dir, name)
@@ -256,6 +333,7 @@ object VieNeuNanoModelManager {
         partFile: File,
         destFile: File,
         existingBytes: Long,
+        isCancelled: () -> Boolean = { downloadJob?.isCancelled == true },
         onProgress: (downloaded: Long, total: Long) -> Unit
     ) {
         val requestBuilder = Request.Builder()
@@ -271,7 +349,7 @@ object VieNeuNanoModelManager {
                 // If Range was invalid (416), clean part file and retry from scratch
                 if (response.code == 416 && existingBytes > 0L) {
                     partFile.delete()
-                    downloadSingleFile(url, partFile, destFile, 0L, onProgress)
+                    downloadSingleFile(url, partFile, destFile, 0L, isCancelled, onProgress)
                     return
                 }
                 throw IllegalStateException("Máy chủ HuggingFace trả về mã ${response.code} khi tải ${destFile.name}.")
@@ -293,7 +371,7 @@ object VieNeuNanoModelManager {
                 FileOutputStream(partFile, isResuming).use { output ->
                     val buffer = ByteArray(64 * 1024)
                     while (true) {
-                        if (Thread.currentThread().isInterrupted || downloadJob?.isCancelled == true) {
+                        if (Thread.currentThread().isInterrupted || isCancelled()) {
                             throw CancellationException()
                         }
                         val read = input.read(buffer)

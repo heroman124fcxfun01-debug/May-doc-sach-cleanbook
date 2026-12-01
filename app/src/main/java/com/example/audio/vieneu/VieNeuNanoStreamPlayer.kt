@@ -203,7 +203,16 @@ class VieNeuNanoStreamPlayer(private val appContext: Context) {
         onCompleted: () -> Unit,
         onError: (String) -> Unit
     ) {
-        val sampleText = "Xin chào, tôi là $voiceName. Đây là giọng đọc sách trí tuệ nhân tạo VieNeu v3 Nano chạy hoàn toàn ngoại tuyến."
+        val sampleText = if (voiceName == VieNeuVoiceRepository.DRAFT_VOICE_KEY) {
+            val draftName = VieNeuVoiceRepository.getDraftVoice()?.meta?.name?.takeIf { it.isNotBlank() }
+            if (draftName != null) {
+                "Xin chào, đây là giọng đọc nhân bản $draftName. Giọng này được tạo từ tệp âm thanh bạn vừa tải lên."
+            } else {
+                "Xin chào, đây là giọng đọc sách vừa được nhân bản từ tệp âm thanh mẫu của bạn."
+            }
+        } else {
+            "Xin chào, tôi là $voiceName. Đây là giọng đọc sách trí tuệ nhân tạo VieNeu v3 Nano chạy hoàn toàn ngoại tuyến."
+        }
         playSentences(
             sentences = listOf(sampleText),
             sentenceIndexOffset = 0,

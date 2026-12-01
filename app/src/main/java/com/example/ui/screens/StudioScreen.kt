@@ -67,9 +67,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.net.Uri
 import com.example.audio.AmbientSoundTrack
 import com.example.audio.vieneu.VieNeuModelDownloadState
 import com.example.audio.vieneu.VieNeuVoiceMeta
+import com.example.audio.vieneu.VieNeuVoiceRepository
 import com.example.data.CustomAmbientTrack
 import com.example.data.LibraryManager
 import com.example.data.ReaderPreferences
@@ -77,6 +79,7 @@ import com.example.data.ReaderVoiceProfile
 import com.example.data.TtsEngineType
 import com.example.service.BookAudioPlaybackService
 import com.example.service.BookAudioPlaybackState
+import com.example.ui.VieNeuCloneUiState
 import com.example.ui.components.AdvancedCustomVoiceSettingsSection
 import com.example.ui.components.DeviceOfflineVoicesSection
 import com.example.ui.components.Neo3DDropdownMenu
@@ -118,12 +121,18 @@ fun StudioScreen(
     onToggleAutoPlayAmbient: (Boolean) -> Unit,
     vieNeuModelState: VieNeuModelDownloadState = VieNeuModelDownloadState.NotDownloaded(),
     vieNeuVoices: List<VieNeuVoiceMeta> = emptyList(),
+    vieNeuCloneState: VieNeuCloneUiState = VieNeuCloneUiState(),
     onSelectTtsEngine: (TtsEngineType) -> Unit = {},
     onSelectVieNeuVoice: (String) -> Unit = {},
+    onDeleteCustomVieNeuVoice: (String) -> Unit = {},
     onSelectVieNeuSteps: (Int) -> Unit = {},
     onDownloadVieNeuModels: () -> Unit = {},
     onCancelVieNeuDownload: () -> Unit = {},
-    onDeleteVieNeuModels: () -> Unit = {}
+    onDeleteVieNeuModels: () -> Unit = {},
+    onImportVieNeuCloneAudio: (Uri) -> Unit = {},
+    onUpdateVieNeuCloneVoiceName: (String) -> Unit = {},
+    onCreateClonedVieNeuVoice: () -> Unit = {},
+    onSaveClonedVieNeuVoice: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var isPreviewingStudioAmbient by remember { mutableStateOf(false) }
@@ -199,6 +208,7 @@ fun StudioScreen(
                     readerPrefs = readerPrefs,
                     modelState = vieNeuModelState,
                     voices = vieNeuVoices,
+                    cloneState = vieNeuCloneState,
                     activePreviewTag = audioPlaybackState.activePreviewTag,
                     isSynthesizingAi = audioPlaybackState.isSynthesizingAi,
                     previewTag = "studio_vieneu_preview",
@@ -206,6 +216,7 @@ fun StudioScreen(
                     onCancelDownload = onCancelVieNeuDownload,
                     onDeleteModels = onDeleteVieNeuModels,
                     onSelectVoice = onSelectVieNeuVoice,
+                    onDeleteCustomVoice = onDeleteCustomVieNeuVoice,
                     onPreviewVoice = { voiceName, steps, speed ->
                         BookAudioPlaybackService.previewVieNeuVoice(
                             context = context,
@@ -215,6 +226,19 @@ fun StudioScreen(
                             previewTag = "studio_vieneu_preview"
                         )
                     },
+                    onPreviewCloneDraft = { steps, speed ->
+                        BookAudioPlaybackService.previewVieNeuVoice(
+                            context = context,
+                            voiceName = VieNeuVoiceRepository.DRAFT_VOICE_KEY,
+                            steps = steps,
+                            speed = speed,
+                            previewTag = "studio_vieneu_preview_clone_draft"
+                        )
+                    },
+                    onImportCloneAudio = onImportVieNeuCloneAudio,
+                    onUpdateCloneVoiceName = onUpdateVieNeuCloneVoiceName,
+                    onCreateClonedVoice = onCreateClonedVieNeuVoice,
+                    onSaveClonedVoice = onSaveClonedVieNeuVoice,
                     onSelectSteps = onSelectVieNeuSteps,
                     onChangeSpeechRate = onAdvancedRateChanged,
                     onChangeSentencePauseMs = onSentencePauseChanged

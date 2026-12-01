@@ -639,7 +639,7 @@ class BookAudioPlaybackService : Service() {
         val isCharacterOverride = speakerName != null
 
         // =====================================================================
-        // CHẾ ĐỘ VIENEU-TTS V3 NANO (ONNX CPU OFFLINE 24 KHZ)
+        // CHẾ ĐỘ VIENEU-TTS V3 NANO (ONNX CPU OFFLINE 24 KHZ — PREFETCH LIÊN TỤC CẢ CHƯƠNG)
         // =====================================================================
         if (useVieNeu) {
             if (!VieNeuNanoModelManager.areAllModelsReady(applicationContext)) {
@@ -650,33 +650,68 @@ class BookAudioPlaybackService : Service() {
                 return
             }
 
-            val resolvedVieNeuVoice = if (isCharacterOverride) {
-                VieNeuVoiceRepository.mapCharacterProfileToVoice(targetProfile, activePrefs.vieNeuVoiceName)
-            } else {
-                activePrefs.vieNeuVoiceName
+            // Chuẩn bị hàng đợi toàn bộ các đoạn còn lại của chương để bộ phát tổng hợp gối đầu
+            // xuyên suốt ranh giới đoạn/câu mà không bị ngắt AudioTrack hay hiện "Đang tạo…" sau mỗi câu.
+            val chapterQueue = ArrayList<VieNeuNanoStreamPlayer.ChapterParagraphItem>(
+                (activeParagraphs.size - targetIdx).coerceAtLeast(1)
+            )
+            for (paraIdx in targetIdx until activeParagraphs.size) {
+                val paraSentences = if (paraIdx == targetIdx) {
+                    sentences
+                } else {
+                    VietnameseTtsTextNormalizer.splitIntoSmartSentences(activeParagraphs[paraIdx])
+                }
+                if (paraSentences.isEmpty()) continue
+                val (paraProfile, paraSpeaker) = if (paraIdx == targetIdx) {
+                    targetProfile to speakerName
+                } else {
+                    resolveVoiceForParagraph(activeParagraphs, paraIdx)
+                }
+                val paraIsCharOverride = paraSpeaker != null
+                val paraVieNeuVoice = if (paraIsCharOverride) {
+                    VieNeuVoiceRepository.mapCharacterProfileToVoice(paraProfile, activePrefs.vieNeuVoiceName)
+                } else {
+                    activePrefs.vieNeuVoiceName
+                }
+                val paraSpeed = activePrefs.resolvePlaybackRate(paraProfile, paraIsCharOverride)
+                    .coerceIn(0.70f, 1.80f)
+                chapterQueue.add(
+                    VieNeuNanoStreamPlayer.ChapterParagraphItem(
+                        paragraphIndex = paraIdx,
+                        sentences = paraSentences,
+                        startSentenceIndex = if (paraIdx == targetIdx) safeSentenceStart else 0,
+                        voiceName = paraVieNeuVoice,
+                        speakerLabel = paraSpeaker ?: paraVieNeuVoice,
+                        speed = paraSpeed
+                    )
+                )
             }
-            val effectiveSpeed = activePrefs.resolvePlaybackRate(targetProfile, isCharacterOverride)
-                .coerceIn(0.70f, 1.80f)
 
+            if (chapterQueue.isEmpty()) {
+                advanceToNextParagraphOrChapter()
+                return
+            }
+
+            val firstItem = chapterQueue.first()
             activeParagraphGeneration += 1L
             val generation = activeParagraphGeneration
-            speakingParagraphIndex = targetIdx
-            currentParagraphSentences = sentences
-            speakingSentenceIndex = safeSentenceStart
-            speakingSentenceText = sentences[safeSentenceStart]
-            activeSpeakerName = speakerName ?: resolvedVieNeuVoice
+            speakingParagraphIndex = firstItem.paragraphIndex
+            currentParagraphSentences = firstItem.sentences
+            speakingSentenceIndex = firstItem.startSentenceIndex
+            speakingSentenceText = firstItem.sentences[firstItem.startSentenceIndex]
+            activeSpeakerName = firstItem.speakerLabel
             isPlaying = true
             isSynthesizingAi = true
             paragraphFinalUtteranceId = ""
 
             publishState()
             syncAmbientPlayback()
-            persistProgressAsync(activeBookId, activeChapterIndex, targetIdx)
+            persistProgressAsync(activeBookId, activeChapterIndex, firstItem.paragraphIndex)
 
             val subtitle = buildString {
                 append(activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" })
                 append(" • VieNeu · ")
-                append(activeSpeakerName ?: resolvedVieNeuVoice)
+                append(firstItem.speakerLabel)
             }
             ensureForegroundNotification(
                 title = activeBookTitle.ifBlank { "Đang đọc sách" },
@@ -684,13 +719,12 @@ class BookAudioPlaybackService : Service() {
                 playing = true
             )
 
-            vieNeuPlayer.playSentences(
-                sentences = remainingSentences,
-                sentenceIndexOffset = safeSentenceStart,
-                voiceName = resolvedVieNeuVoice,
+            val interParagraphPauseMs = (activePrefs.sentencePauseMs + 140).coerceIn(220, 950)
+            vieNeuPlayer.playChapterQueue(
+                items = chapterQueue,
                 steps = activePrefs.vieNeuSteps,
-                speed = effectiveSpeed,
                 sentencePauseMs = activePrefs.sentencePauseMs,
+                interParagraphPauseMs = interParagraphPauseMs,
                 onSynthesizingChanged = { synthesizing ->
                     mainHandler.post {
                         if (!isPlaying || generation != activeParagraphGeneration) return@post
@@ -700,23 +734,47 @@ class BookAudioPlaybackService : Service() {
                         }
                     }
                 },
-                onSentenceStarted = { sentenceIdx, sentenceText ->
+                onItemStarted = { paraIdx, paraSentences, sentIdx, sentText, speakerLabel ->
                     mainHandler.post {
                         if (!isPlaying || generation != activeParagraphGeneration) return@post
-                        speakingSentenceIndex = sentenceIdx
-                        speakingSentenceText = sentenceText
+                        val paraChanged = speakingParagraphIndex != paraIdx
+                        val speakerChanged = activeSpeakerName != speakerLabel
+                        speakingParagraphIndex = paraIdx
+                        currentParagraphSentences = paraSentences
+                        speakingSentenceIndex = sentIdx
+                        speakingSentenceText = sentText
+                        activeSpeakerName = speakerLabel
                         isSynthesizingAi = false
                         publishState()
+                        if (paraChanged) {
+                            persistProgressAsync(activeBookId, activeChapterIndex, paraIdx)
+                        }
+                        if (speakerChanged && isForegroundActive) {
+                            val updatedSubtitle = buildString {
+                                append(activeChapterTitle.ifBlank { "Chương ${activeChapterIndex + 1}" })
+                                append(" • VieNeu · ")
+                                append(speakerLabel)
+                            }
+                            updateNotification(
+                                title = activeBookTitle.ifBlank { "Đang đọc sách" },
+                                subtitle = updatedSubtitle,
+                                playing = true
+                            )
+                        }
                     }
                 },
-                onCompleted = {
-                    val interParagraphPause = (activePrefs.sentencePauseMs + 140)
-                        .coerceIn(200, 900)
-                        .toLong()
-                    mainHandler.postDelayed({
-                        if (!isPlaying || generation != activeParagraphGeneration) return@postDelayed
-                        advanceToNextParagraphOrChapter()
-                    }, interParagraphPause)
+                onChapterCompleted = {
+                    mainHandler.post {
+                        if (!isPlaying || generation != activeParagraphGeneration) return@post
+                        if (sleepTimerEndOfChapter) {
+                            clearSleepTimerInternal(publish = false)
+                            pausePlayback()
+                        } else if (activeChapterIndex + 1 < activeToc.size && activeBookId != null) {
+                            loadChapterAndSpeak(activeBookId!!, activeChapterIndex + 1, 0)
+                        } else {
+                            pausePlayback()
+                        }
+                    }
                 },
                 onError = { errMsg ->
                     mainHandler.post {
@@ -906,7 +964,7 @@ class BookAudioPlaybackService : Service() {
                         )
                     }
                     if (isPlaying && speakingParagraphIndex >= 0) {
-                        speakParagraphAt(speakingParagraphIndex)
+                        speakParagraphAt(speakingParagraphIndex, speakingSentenceIndex.coerceAtLeast(0))
                     }
                 }
             }

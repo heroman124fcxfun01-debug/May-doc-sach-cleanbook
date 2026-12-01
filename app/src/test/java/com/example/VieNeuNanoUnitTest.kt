@@ -89,8 +89,10 @@ class VieNeuNanoUnitTest {
         val vocab = loadConfigVocab()
 
         // Verify all 6 Vietnamese tones match exact `sea-g2p` / `config.json` symbols
+        // Note: function words (`mà`, `là`, `một`, `từ`) carry secondary stress `ˌ` as in `sea-g2p`
         assertEquals("mˈaː", VieNeuPhonemizer.phonemizeWord("ma"))
-        assertEquals("mˈaː2", VieNeuPhonemizer.phonemizeWord("mà"))
+        assertEquals("mˌaː2", VieNeuPhonemizer.phonemizeWord("mà"))
+        assertEquals("lˌaː2", VieNeuPhonemizer.phonemizeWord("là"))
         assertEquals("mˈaːɜ", VieNeuPhonemizer.phonemizeWord("má"))
         assertEquals("mˈaː4", VieNeuPhonemizer.phonemizeWord("mả"))
         assertEquals("mˈaː5", VieNeuPhonemizer.phonemizeWord("mã"))
@@ -101,10 +103,11 @@ class VieNeuNanoUnitTest {
         assertEquals("bˈoɜn", VieNeuPhonemizer.phonemizeWord("bốn"))
         assertEquals("ŋˈi2n", VieNeuPhonemizer.phonemizeWord("nghìn"))
         assertEquals("ɗˈiɛ4m", VieNeuPhonemizer.phonemizeWord("điểm"))
-        assertEquals("mˈo6t̪", VieNeuPhonemizer.phonemizeWord("một"))
+        assertEquals("mˌo6t̪", VieNeuPhonemizer.phonemizeWord("một"))
         assertEquals("zˈi6c", VieNeuPhonemizer.phonemizeWord("dịch"))
-        assertEquals("t̪ˈy2", VieNeuPhonemizer.phonemizeWord("từ"))
+        assertEquals("t̪ˌy2", VieNeuPhonemizer.phonemizeWord("từ"))
         assertEquals("mˈyə2j", VieNeuPhonemizer.phonemizeWord("mười"))
+        assertEquals("xwˈi4w", VieNeuPhonemizer.phonemizeWord("khuỷu"))
 
         // Verify full sentence phonemization produces 100% valid config.json tokens
         val sentence = VieNeuTextNormalizer.normalize(
@@ -198,5 +201,50 @@ class VieNeuNanoUnitTest {
         for (i in expectedCropped.indices) {
             assertEquals("Crop mismatch at index $i", expectedCropped[i], cropped[i], 1e-6f)
         }
+    }
+
+    @Test
+    fun testPrecleanReferenceAudioTrimsSilenceCollapsesPausesAndNormalizes() {
+        val sr = 16_000
+        // 1.0s leading silence + 1.0s quiet speech (0.04 amp) + 1.0s long dead pause + 1.0s quiet speech + 1.0s trailing silence
+        val total = sr * 5
+        val raw = FloatArray(total)
+        for (i in sr until sr * 2) {
+            raw[i] = (0.04 * sin(2.0 * PI * 320.0 * i / sr)).toFloat() + 0.02f // with DC offset
+        }
+        for (i in sr * 3 until sr * 4) {
+            raw[i] = (0.04 * sin(2.0 * PI * 420.0 * i / sr)).toFloat() + 0.02f
+        }
+
+        val cleaned = VieNeuAudioDecoder.precleanReferenceAudio(raw, sr)
+        // Leading/trailing 2s silence + ~0.9s of internal pause should be removed -> ~2.1s-2.4s remaining
+        assertTrue(
+            "Expected silence & long pause trimmed (got ${cleaned.size.toFloat() / sr}s)",
+            cleaned.size in (sr * 1.8f).toInt()..(sr * 2.8f).toInt()
+        )
+        val peak = cleaned.maxOf { abs(it) }
+        assertTrue("Expected normalized loudness > 0.10, got peak=$peak", peak > 0.10f)
+        assertTrue("Expected no clipping <= 0.95, got peak=$peak", peak <= 0.95f)
+    }
+
+    @Test
+    fun testExtractBestSpeechWindowSkipsSparseIntro() {
+        val sr = 24_000
+        // 10s audio: first 4s are sparse/quiet, seconds 4..9 are continuous dense speech
+        val wav = FloatArray(sr * 10)
+        for (i in (sr * 0.5).toInt() until (sr * 1.0).toInt()) {
+            wav[i] = (0.08 * sin(2.0 * PI * 300.0 * i / sr)).toFloat()
+        }
+        for (i in sr * 4 until sr * 9) {
+            wav[i] = (0.25 * sin(2.0 * PI * 350.0 * i / sr)).toFloat()
+        }
+
+        val best5s = VieNeuAudioDecoder.extractBestSpeechWindow(wav, sr, windowSec = 5.0f)
+        assertEquals(sr * 5, best5s.size)
+        // Verify selected 5s window has high speech RMS (came from seconds 4..9, not sparse 0..5)
+        var sumSq = 0.0
+        for (s in best5s) sumSq += s * s
+        val rms = kotlin.math.sqrt(sumSq / best5s.size)
+        assertTrue("Expected dense speech window with RMS > 0.14, got $rms", rms > 0.14)
     }
 }

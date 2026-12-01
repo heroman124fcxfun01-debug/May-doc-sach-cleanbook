@@ -247,6 +247,8 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                                 OnnxTensor.createTensor(env, FloatBuffer.wrap(nSpk), SPK_SHAPE).use { nullSpkTensor ->
                                     OnnxTensor.createTensor(env, FloatBuffer.wrap(nStyle), STYLE_SHAPE).use { nullStyleTensor ->
                                         val tArr = FloatArray(1)
+                                        val vCondBuf = FloatArray(xSize)
+                                        val vUncondBuf = FloatArray(xSize)
                                         for (stepIdx in 0 until safeSteps) {
                                             if (isCancelled()) return ShortArray(0)
                                             tArr[0] = tg[stepIdx]
@@ -262,8 +264,8 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                                                         "spk" to spkTensor,
                                                         "style" to styleTensor
                                                     )
-                                                    val vCond = ve.run(condInputs).use { res ->
-                                                        extractFloatArray(res[0] as OnnxTensor)
+                                                    val condCount = ve.run(condInputs).use { res ->
+                                                        copyIntoFloatArray(res[0] as OnnxTensor, vCondBuf)
                                                     }
 
                                                     if (safeCfg > 0f) {
@@ -276,18 +278,18 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
                                                             "spk" to nullSpkTensor,
                                                             "style" to nullStyleTensor
                                                         )
-                                                        val vUncond = ve.run(uncondInputs).use { res ->
-                                                            extractFloatArray(res[0] as OnnxTensor)
+                                                        val uncondCount = ve.run(uncondInputs).use { res ->
+                                                            copyIntoFloatArray(res[0] as OnnxTensor, vUncondBuf)
                                                         }
-                                                        val count = min(x.size, min(vCond.size, vUncond.size))
+                                                        val count = min(x.size, min(condCount, uncondCount))
                                                         for (k in 0 until count) {
-                                                            val guided = vUncond[k] + safeCfg * (vCond[k] - vUncond[k])
+                                                            val guided = vUncondBuf[k] + safeCfg * (vCondBuf[k] - vUncondBuf[k])
                                                             x[k] += dt * guided
                                                         }
                                                     } else {
-                                                        val count = min(x.size, vCond.size)
+                                                        val count = min(x.size, condCount)
                                                         for (k in 0 until count) {
-                                                            x[k] += dt * vCond[k]
+                                                            x[k] += dt * vCondBuf[k]
                                                         }
                                                     }
                                                 }
@@ -384,6 +386,13 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
         return out
     }
 
+    private fun copyIntoFloatArray(tensor: OnnxTensor, dst: FloatArray): Int {
+        val buf = tensor.floatBuffer
+        val count = min(buf.remaining(), dst.size)
+        buf.get(dst, 0, count)
+        return count
+    }
+
     private fun fillGaussianNoise(target: FloatArray, seed: Long) {
         val rng = Random(seed)
         var i = 0
@@ -418,7 +427,7 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
         }
 
-        val thr = 0.008f
+        val thr = 0.004f
         var first = -1
         var last = -1
         for (i in wav.indices) {
@@ -428,13 +437,13 @@ class VieNeuNanoOnnxEngine(private val appContext: Context) : AutoCloseable {
             }
         }
 
-        val pad = (sr * 20) / 1000
+        val pad = (sr * 25) / 1000
         val start = if (first >= 0) max(0, first - pad) else 0
         val end = if (last >= 0) min(wav.size, last + 1 + pad) else wav.size
         val len = (end - start).coerceAtLeast(0)
         if (len == 0) return ShortArray(0)
 
-        val fade = min((sr * 10) / 1000, len / 2)
+        val fade = min((sr * 8) / 1000, len / 2)
         val pcm = ShortArray(len)
         for (i in 0 until len) {
             var sample = wav[start + i]

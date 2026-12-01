@@ -390,6 +390,297 @@ object VieNeuAudioDecoder {
     }
 
     /**
+     * Pre-cleans a user-imported voice cloning reference clip (matching & enhancing
+     * `v3nano.py` `_preclean_reference_audio`):
+     * 1. Removes DC offset & applies an 80 Hz high-pass filter to eliminate mic rumble/hum.
+     * 2. Uses adaptive 20 ms RMS Voice Activity Detection (VAD) to trim leading/trailing
+     *    silence and collapse overly long internal pauses (> 260 ms -> 100 ms with crossfade),
+     *    preventing `reference_encoder` style tokens from encoding choppy word-by-word pauses.
+     * 3. Normalizes active-speech RMS loudness to studio preset levels (~0.11 RMS, peak <= 0.92).
+     */
+    fun precleanReferenceAudio(samples: FloatArray, sampleRate: Int): FloatArray {
+        if (samples.size < 256 || sampleRate <= 0) return samples.copyOf()
+
+        // 1. DC offset removal
+        var dcSum = 0.0
+        for (s in samples) dcSum += s
+        val dcMean = (dcSum / samples.size).toFloat()
+
+        // 2. First-order 80 Hz high-pass filter: y[n] = alpha * (y[n-1] + x[n] - x[n-1])
+        val hpAlpha = (1.0 / (1.0 + 2.0 * PI * 80.0 / sampleRate.toDouble())).toFloat()
+        val filtered = FloatArray(samples.size)
+        var prevX = samples[0] - dcMean
+        var prevY = 0f
+        filtered[0] = 0f
+        var peak = 0f
+        for (i in 1 until samples.size) {
+            val x = samples[i] - dcMean
+            val y = hpAlpha * (prevY + x - prevX)
+            filtered[i] = y
+            prevX = x
+            prevY = y
+            val a = kotlin.math.abs(y)
+            if (a > peak) peak = a
+        }
+        if (peak < 1e-5f) return samples.copyOf()
+
+        // 3. 20 ms frame RMS VAD
+        val frameSize = max(160, (sampleRate * 20) / 1000)
+        val numFrames = filtered.size / frameSize
+        if (numFrames < 4) {
+            return normalizeRmsAndPeak(filtered, sampleRate)
+        }
+
+        val frameRms = FloatArray(numFrames)
+        for (f in 0 until numFrames) {
+            val base = f * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val v = filtered[base + i].toDouble()
+                sumSq += v * v
+            }
+            frameRms[f] = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+        }
+
+        val sortedRms = frameRms.copyOf().also { it.sort() }
+        val noiseFloor = sortedRms[(numFrames * 0.15f).toInt().coerceIn(0, numFrames - 1)]
+        val speechThr = min(
+            peak * 0.22f,
+            max(0.008f, max(peak * 0.03f, noiseFloor * 2.4f))
+        )
+
+        val isSpeech = BooleanArray(numFrames) { f -> frameRms[f] >= speechThr }
+        // Dilate by 1 frame on each side so soft consonants / word endings are preserved
+        val active = BooleanArray(numFrames) { f ->
+            isSpeech[f] ||
+                (f > 0 && isSpeech[f - 1]) ||
+                (f + 1 < numFrames && isSpeech[f + 1])
+        }
+
+        val firstActive = active.indexOfFirst { it }
+        val lastActive = active.indexOfLast { it }
+        if (firstActive < 0 || lastActive <= firstActive) {
+            return normalizeRmsAndPeak(filtered, sampleRate)
+        }
+
+        // Keep 2 frames (40 ms) margin at start and end
+        val trimStartFrame = max(0, firstActive - 2)
+        val trimEndFrame = min(numFrames - 1, lastActive + 2)
+
+        // Collapse internal silence runs longer than 13 frames (260 ms) down to 5 frames (100 ms)
+        val maxSilenceFrames = 13
+        val keepHeadSilence = 2
+        val keepTailSilence = 3
+        val crossfadeSamples = min(frameSize / 2, max(16, (sampleRate * 10) / 1000))
+
+        // Build list of contiguous sample segments to stitch
+        val segments = ArrayList<IntRange>()
+        var segStartFrame = trimStartFrame
+        var f = trimStartFrame
+        while (f <= trimEndFrame) {
+            if (!active[f]) {
+                val silStart = f
+                while (f <= trimEndFrame && !active[f]) f++
+                val silLen = f - silStart
+                if (silLen > maxSilenceFrames && f <= trimEndFrame) {
+                    val segEndFrame = min(trimEndFrame, silStart + keepHeadSilence - 1)
+                    if (segEndFrame >= segStartFrame) {
+                        val s0 = segStartFrame * frameSize
+                        val s1 = min(filtered.size, (segEndFrame + 1) * frameSize)
+                        segments.add(s0 until s1)
+                    }
+                    segStartFrame = max(trimStartFrame, f - keepTailSilence)
+                }
+            } else {
+                f++
+            }
+        }
+        val finalStart = segStartFrame * frameSize
+        val finalEnd = min(filtered.size, (trimEndFrame + 1) * frameSize)
+        if (finalEnd > finalStart) {
+            segments.add(finalStart until finalEnd)
+        }
+
+        val totalCleanedSamples = segments.sumOf { it.last - it.first + 1 }
+        val minKeepSamples = (sampleRate * 0.8f).toInt()
+        val cleaned = if (totalCleanedSamples < minKeepSamples && filtered.size >= sampleRate) {
+            // Safety fallback: only edge-trim without aggressive internal collapse
+            val s0 = trimStartFrame * frameSize
+            val s1 = min(filtered.size, (trimEndFrame + 1) * frameSize)
+            filtered.copyOfRange(s0, max(s0 + 1, s1))
+        } else {
+            stitchSegmentsWithCrossfade(filtered, segments, crossfadeSamples)
+        }
+
+        return normalizeRmsAndPeak(cleaned, sampleRate)
+    }
+
+    /**
+     * Selects the most speech-dense, rhythmically steady contiguous [windowSec] window
+     * from a pre-cleaned clip so `codec_encoder` -> `reference_encoder` captures fluent
+     * speaking prosody rather than quiet intros or sparse pauses.
+     */
+    fun extractBestSpeechWindow(
+        samples: FloatArray,
+        sampleRate: Int,
+        windowSec: Float = 5.0f
+    ): FloatArray {
+        val targetSamples = max(1, (sampleRate * windowSec).toInt())
+        if (samples.size <= targetSamples) {
+            return applyEdgeFade(samples.copyOf(), sampleRate)
+        }
+
+        val frameSize = max(160, (sampleRate * 20) / 1000)
+        val totalFrames = samples.size / frameSize
+        val windowFrames = max(1, targetSamples / frameSize)
+        if (totalFrames <= windowFrames) {
+            return applyEdgeFade(samples.copyOf(targetSamples), sampleRate)
+        }
+
+        val frameRms = FloatArray(totalFrames)
+        var maxRms = 0f
+        for (f in 0 until totalFrames) {
+            val base = f * frameSize
+            var sumSq = 0.0
+            for (i in 0 until frameSize) {
+                val v = samples[base + i].toDouble()
+                sumSq += v * v
+            }
+            val r = kotlin.math.sqrt(sumSq / frameSize).toFloat()
+            frameRms[f] = r
+            if (r > maxRms) maxRms = r
+        }
+        val activeThr = max(0.015f, maxRms * 0.14f)
+
+        val stepFrames = max(1, (0.25f * sampleRate / frameSize).toInt())
+        var bestStartFrame = 0
+        var bestScore = Double.NEGATIVE_INFINITY
+
+        var startF = 0
+        val maxStartF = totalFrames - windowFrames
+        while (startF <= maxStartF) {
+            var activeCount = 0
+            var energySum = 0.0
+            var energySqSum = 0.0
+            var maxSilenceRun = 0
+            var curSilenceRun = 0
+
+            for (k in 0 until windowFrames) {
+                val r = frameRms[startF + k].toDouble()
+                if (r >= activeThr) {
+                    activeCount++
+                    energySum += r
+                    energySqSum += r * r
+                    curSilenceRun = 0
+                } else {
+                    curSilenceRun++
+                    if (curSilenceRun > maxSilenceRun) maxSilenceRun = curSilenceRun
+                }
+            }
+
+            val activeRatio = activeCount.toDouble() / windowFrames.toDouble()
+            val meanE = if (activeCount > 0) energySum / activeCount else 0.0
+            val varE = if (activeCount > 0) max(0.0, energySqSum / activeCount - meanE * meanE) else 1.0
+            val cv = if (meanE > 1e-6) kotlin.math.sqrt(varE) / meanE else 2.0
+            val pausePenalty = (maxSilenceRun.toDouble() / windowFrames.toDouble()) * 0.8
+            val earlyBias = if (maxStartF > 0) 0.04 * (startF.toDouble() / maxStartF.toDouble()) else 0.0
+
+            // Prefer dense fluent speech, steady loudness, and minimal dead pauses
+            val score = activeRatio * 2.0 + (0.35 / (1.0 + cv)) - pausePenalty - earlyBias
+            if (score > bestScore) {
+                bestScore = score
+                bestStartFrame = startF
+            }
+            startF += stepFrames
+        }
+
+        val startSample = (bestStartFrame * frameSize).coerceIn(0, samples.size - targetSamples)
+        return applyEdgeFade(samples.copyOfRange(startSample, startSample + targetSamples), sampleRate)
+    }
+
+    private fun stitchSegmentsWithCrossfade(
+        source: FloatArray,
+        segments: List<IntRange>,
+        crossfadeSamples: Int
+    ): FloatArray {
+        if (segments.isEmpty()) return source.copyOf()
+        if (segments.size == 1) {
+            val r = segments[0]
+            return source.copyOfRange(r.first, r.last + 1)
+        }
+
+        var totalLen = segments[0].last - segments[0].first + 1
+        for (idx in 1 until segments.size) {
+            val segLen = segments[idx].last - segments[idx].first + 1
+            val overlap = min(crossfadeSamples, min(totalLen, segLen) / 2)
+            totalLen += segLen - overlap
+        }
+
+        val out = FloatArray(totalLen)
+        val firstSeg = segments[0]
+        var writePos = firstSeg.last - firstSeg.first + 1
+        System.arraycopy(source, firstSeg.first, out, 0, writePos)
+
+        for (idx in 1 until segments.size) {
+            val seg = segments[idx]
+            val segLen = seg.last - seg.first + 1
+            val overlap = min(crossfadeSamples, min(writePos, segLen) / 2)
+            if (overlap > 0) {
+                val overlapStart = writePos - overlap
+                for (i in 0 until overlap) {
+                    val alpha = (i + 1).toFloat() / (overlap + 1).toFloat()
+                    out[overlapStart + i] = out[overlapStart + i] * (1f - alpha) + source[seg.first + i] * alpha
+                }
+                val remaining = segLen - overlap
+                if (remaining > 0) {
+                    System.arraycopy(source, seg.first + overlap, out, writePos, remaining)
+                }
+                writePos += remaining
+            } else {
+                System.arraycopy(source, seg.first, out, writePos, segLen)
+                writePos += segLen
+            }
+        }
+        return out
+    }
+
+    private fun normalizeRmsAndPeak(samples: FloatArray, sampleRate: Int): FloatArray {
+        if (samples.isEmpty()) return samples
+        var sumSq = 0.0
+        var activeCount = 0
+        var peak = 0f
+        for (s in samples) {
+            val a = kotlin.math.abs(s)
+            if (a > peak) peak = a
+            if (a > 0.005f) {
+                sumSq += s.toDouble() * s.toDouble()
+                activeCount++
+            }
+        }
+        if (peak < 1e-5f) return samples
+
+        val rms = if (activeCount > 0) kotlin.math.sqrt(sumSq / activeCount).toFloat() else peak * 0.35f
+        val targetRms = 0.11f
+        val maxPeak = 0.92f
+        val gain = min(
+            (targetRms / max(rms, 1e-4f)).coerceIn(0.25f, 8.0f),
+            maxPeak / peak
+        )
+        val out = FloatArray(samples.size) { i -> (samples[i] * gain).coerceIn(-1f, 1f) }
+        return applyEdgeFade(out, sampleRate)
+    }
+
+    private fun applyEdgeFade(samples: FloatArray, sampleRate: Int): FloatArray {
+        val fade = min(max(1, (sampleRate * 10) / 1000), samples.size / 4)
+        for (i in 0 until fade) {
+            val w = i.toFloat() / fade.toFloat()
+            samples[i] *= w
+            samples[samples.size - 1 - i] *= w
+        }
+        return samples
+    }
+
+    /**
      * Computes Kaldi-compatible 80-mel log filterbank features at 16 kHz with
      * utterance-level Cepstral Mean Normalization (CMN), matching CAM++ (`speaker_encoder.onnx`).
      *

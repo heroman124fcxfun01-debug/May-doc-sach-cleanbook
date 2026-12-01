@@ -262,11 +262,13 @@ object VieNeuPhonemizer {
         // Check if syllable has a valid vowel nucleus
         if (nucleusIpa.isEmpty()) return null
 
-        // Assemble exact `sea-g2p` format: onset + medialGlide + 'ˈ' + nucleus + tone + offGlide + coda
+        // Assemble exact `sea-g2p` format:
+        // onset + medialGlide + stress('ˈ' content / 'ˌ' function word) + nucleus + tone + offGlide + coda
+        val stressMark = if (word in SECONDARY_STRESS_FUNCTION_WORDS) 'ˌ' else 'ˈ'
         return buildString {
             append(onsetIpa)
             append(medialGlide)
-            append('ˈ')
+            append(stressMark)
             append(nucleusIpa)
             append(tone)
             append(offGlide)
@@ -321,6 +323,7 @@ object VieNeuPhonemizer {
                 "ui" -> return "u" to "j"
                 "ưi" -> return "y" to "j"
                 "ưu" -> return "y" to "w"
+                "yu" -> return "i" to "w"
                 "oe" -> return "wɛ" to ""
                 "oa" -> return "waː" to ""
             }
@@ -431,6 +434,20 @@ object VieNeuPhonemizer {
     private val VALID_VI_LETTERS = setOf(
         'a', 'ă', 'â', 'b', 'c', 'd', 'đ', 'e', 'ê', 'g', 'h', 'i', 'k', 'l',
         'm', 'n', 'o', 'ô', 'ơ', 'p', 'q', 'r', 's', 't', 'u', 'ư', 'v', 'x', 'y'
+    )
+
+    // Vietnamese grammatical / function words that receive secondary stress `ˌ` in `sea-g2p`
+    // (e.g. `là` -> `lˌaː2`, `từ` -> `t̪ˌy2`) so connected speech flows smoothly instead of
+    // putting heavy primary stress `ˈ` on every single syllable.
+    private val SECONDARY_STRESS_FUNCTION_WORDS = setOf(
+        "là", "của", "và", "từ", "trong", "với", "cho", "để", "mà", "thì", "ở",
+        "đã", "đang", "sẽ", "cũng", "nhưng", "hay", "hoặc", "vì", "nên", "rằng",
+        "như", "về", "đến", "tới", "bằng", "theo", "này", "đó", "ấy", "kia",
+        "một", "các", "những", "có", "được", "bị", "phải", "lại", "còn", "đều",
+        "vẫn", "bởi", "tại", "vào", "ra", "lên", "xuống", "qua", "cùng", "rồi",
+        "nữa", "khi", "lúc", "sau", "trước", "trên", "dưới", "cả", "mọi", "nào",
+        "đây", "đấy", "vậy", "thế", "nếu", "tuy", "do", "tôi", "ta", "mình",
+        "hắn", "nó", "họ", "chúng"
     )
 
     private val SINGLE_ONSET_MAP = mapOf(

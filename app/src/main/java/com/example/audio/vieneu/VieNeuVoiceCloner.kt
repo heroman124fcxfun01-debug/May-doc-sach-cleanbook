@@ -139,10 +139,17 @@ object VieNeuVoiceCloner {
             throw IllegalArgumentException("Tệp âm thanh bị im lặng hoặc âm lượng quá nhỏ.")
         }
 
-        // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx)
-        onProgress("Đang trích xuất đặc trưng giọng nói (CAM++)...", 0.70f)
+        // 2b. Pre-clean reference audio (DC/rumble removal, VAD silence trim & pause collapse, RMS norm)
+        onProgress("Đang lọc tạp âm & cân bằng nhịp giọng mẫu...", 0.65f)
+        val cleanedSamples = VieNeuAudioDecoder.precleanReferenceAudio(
+            samples = decoded.samples,
+            sampleRate = decoded.sampleRate
+        )
+
+        // 3. Extract 192-d speaker embedding via CAM++ (speaker_encoder.onnx) on cleaned speech
+        onProgress("Đang trích xuất đặc trưng giọng nói (CAM++)...", 0.72f)
         val wav16k = VieNeuAudioDecoder.resample(
-            decoded.samples,
+            cleanedSamples,
             decoded.sampleRate,
             VieNeuAudioDecoder.CAMPLUS_SAMPLE_RATE
         )
@@ -156,15 +163,18 @@ object VieNeuVoiceCloner {
         try {
             val speakerEmb = runSpeakerEncoder(appContext, env, sessionOpts, wav16k)
 
-            // 4. Resample to 24 kHz (first 5.0s) & run codec_encoder.onnx
+            // 4. Resample cleaned speech to 24 kHz, select densest 5.0s fluent window & run codec_encoder.onnx
             onProgress("Đang phân tích ngữ điệu & âm sắc (24 kHz)...", 0.82f)
             val wav24kFull = VieNeuAudioDecoder.resample(
-                decoded.samples,
+                cleanedSamples,
                 decoded.sampleRate,
                 config.sampleRate
             )
-            val refSampleCount = min(wav24kFull.size, (config.sampleRate * REF_SECONDS).toInt())
-            val wav24k = wav24kFull.copyOf(refSampleCount)
+            val wav24k = VieNeuAudioDecoder.extractBestSpeechWindow(
+                samples = wav24kFull,
+                sampleRate = config.sampleRate,
+                windowSec = REF_SECONDS
+            )
             val (muFlat, muFrames) = runCodecEncoder(appContext, env, sessionOpts, wav24k, config.latentDim)
 
             // 5. Normalize -> group x6 -> crop -> reference_encoder.onnx
